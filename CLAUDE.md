@@ -44,7 +44,10 @@ Always run `cargo clippy` and `cargo test` before reporting work as done.
 
 - `cargo run -- cli`: interactive session, no HTTP listener or tracing; loads `.env`, requires `DATABASE_URL` like the server
 - Commands: `upload <path|url>`, `stats [summary|category|account|timeline [day|week]] [from <date>] [to <date>]`, `receipts`, `help`, `exit`/`quit`; EOF exits cleanly
-- `src/cli/session.rs` `run()` takes `&mut dyn BufRead` + `&mut dyn Write` so tests drive sessions from byte scripts
+- All session I/O goes through the `LineIo` trait (`src/cli/line_io.rs`): `PlainLineIo` (byte-oriented, for scripts/pipes/tests) or `EditorLineIo` (rustyline). `src/cli.rs` picks the editor only when stdin is a TTY (`IsTerminal`) — rustyline's own pipe fallback skips prompt printing, so the gate is what keeps both test harnesses green
+- TTY mode adds: session history (Up/Down/Ctrl-R, never auth answers), gray ghost hints, Tab completion (commands, stats words, file paths after `upload`), hidden password via rpassword, Ctrl-C/Ctrl-D exit cleanly
+- `PlainLineIo::read_password` = ordinary line read (trait default), so scripted login/register tests stay byte-identical
+- Colors live in `src/cli/style.rs`: `AtomicBool` gate set once at CLI startup (stdout TTY + `NO_COLOR` + `TERM != dumb`); pad cells first (`{:<14}`), then wrap with `style::*` — ANSI bytes would break alignment. Flag-sensitive tests serialize via a shared mutex (`views.rs`)
 
 # Gotchas
 

@@ -258,7 +258,7 @@ pub async fn execute(state: &AppState, user_id: Uuid, command: &Command) -> AppR
             }
             Ok(Outcome::Output(views::render_pending_receipts(&receipts)))
         }
-        Command::Help => Ok(Outcome::Output(views::HELP.to_string())),
+        Command::Help => Ok(Outcome::Output(views::render_help())),
         Command::Exit => Ok(Outcome::Exit),
     }
 }
