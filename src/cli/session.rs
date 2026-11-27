@@ -1,5 +1,3 @@
-use std::io::{BufRead, Write};
-
 use validator::Validate;
 
 #[cfg(debug_assertions)]
@@ -10,71 +8,66 @@ use crate::common::services::auth_service;
 use crate::common::state::AppState;
 
 use super::commands::{self, Outcome};
+use super::line_io::LineIo;
+use super::style;
 
-pub(crate) async fn run(
-    input: &mut dyn BufRead,
-    output: &mut dyn Write,
-    state: AppState,
-) -> AppResult<()> {
-    write_line(output, "Expense Tracker CLI")?;
+pub(crate) async fn run(io: &mut dyn LineIo, state: AppState) -> AppResult<()> {
+    write_line(io, "Expense Tracker CLI")?;
 
-    let user = match authenticate(input, output, &state).await? {
+    let user = match authenticate(io, &state).await? {
         Some(user) => user,
         None => {
-            write_line(output, "Bye!")?;
+            write_line(io, "Bye!")?;
             return Ok(());
         }
     };
-    write_line(output, "Type 'help' for available commands.")?;
+    write_line(io, "Type 'help' for available commands.")?;
 
-    while let Some(line) = read_line(input, output, "expense> ")? {
+    while let Some(line) = io.read_line("expense> ")? {
         if line.is_empty() {
             continue;
         }
+        io.add_history(&line);
 
         let command = match commands::parse_command(&line) {
             Ok(command) => command,
             Err(e) => {
-                write_line(output, &format!("Error: {e}"))?;
+                write_error(io, &e)?;
                 continue;
             }
         };
 
         match commands::execute(&state, user.id, &command).await {
-            Ok(Outcome::Output(text)) => write_line(output, &text)?,
+            Ok(Outcome::Output(text)) => write_line(io, &text)?,
             Ok(Outcome::Exit) => break,
-            Err(e) => write_line(output, &format!("Error: {e}"))?,
+            Err(e) => write_error(io, &e)?,
         }
     }
 
-    write_line(output, "Bye!")?;
+    write_line(io, "Bye!")?;
     Ok(())
 }
 
-async fn authenticate(
-    input: &mut dyn BufRead,
-    output: &mut dyn Write,
-    state: &AppState,
-) -> AppResult<Option<User>> {
+async fn authenticate(io: &mut dyn LineIo, state: &AppState) -> AppResult<Option<User>> {
     loop {
-        write_line(output, "1) Login")?;
-        write_line(output, "2) Register")?;
+        write_line(io, "1) Login")?;
+        write_line(io, "2) Register")?;
         #[cfg(debug_assertions)]
         write_line(
-            output,
+            io,
             &format!("3) Continue as debug user ({})", debug_setup::DEBUG_EMAIL),
         )?;
-        let Some(choice) = read_line(input, output, "Choose: ")? else {
+        let Some(choice) = io.read_line("Choose: ")? else {
             return Ok(None);
         };
         match choice.as_str() {
             "1" => {
-                if let Some(user) = login_flow(input, output, state).await? {
+                if let Some(user) = login_flow(io, state).await? {
                     return Ok(Some(user));
                 }
             }
             "2" => {
-                if let Some(user) = register_flow(input, output, state).await? {
+                if let Some(user) = register_flow(io, state).await? {
                     return Ok(Some(user));
                 }
             }
@@ -88,7 +81,7 @@ async fn authenticate(
                         "debug user missing after seeding".into(),
                     ));
                 };
-                write_line(output, &format!("Logged in as {}", user.email))?;
+                write_line(io, &format!("Logged in as {}", user.email))?;
                 return Ok(Some(user));
             }
             other => {
@@ -97,29 +90,28 @@ async fn authenticate(
                 #[cfg(not(debug_assertions))]
                 let options = "1 or 2";
                 write_line(
-                    output,
-                    &format!("Error: unknown option '{other}', enter {options}"),
+                    io,
+                    &format!(
+                        "{} unknown option '{other}', enter {options}",
+                        style::red("Error:")
+                    ),
                 )?;
             }
         }
     }
 }
 
-async fn login_flow(
-    input: &mut dyn BufRead,
-    output: &mut dyn Write,
-    state: &AppState,
-) -> AppResult<Option<User>> {
-    let Some(email) = read_line(input, output, "Email: ")? else {
+async fn login_flow(io: &mut dyn LineIo, state: &AppState) -> AppResult<Option<User>> {
+    let Some(email) = io.read_line("Email: ")? else {
         return Ok(None);
     };
-    let Some(password) = read_line(input, output, "Password: ")? else {
+    let Some(password) = io.read_password("Password: ")? else {
         return Ok(None);
     };
 
     let req = LoginRequest { email, password };
     if let Err(e) = req.validate() {
-        write_line(output, &format!("Error: {}", AppError::from(e)))?;
+        write_error(io, &AppError::from(e))?;
         return Ok(None);
     }
 
@@ -133,31 +125,27 @@ async fn login_flow(
     .await
     {
         Ok((_token, user)) => {
-            write_line(output, &format!("Logged in as {}", user.email))?;
+            write_line(io, &format!("Logged in as {}", user.email))?;
             Ok(Some(user))
         }
         Err(e) => {
-            write_line(output, &format!("Error: {e}"))?;
+            write_error(io, &e)?;
             Ok(None)
         }
     }
 }
 
-async fn register_flow(
-    input: &mut dyn BufRead,
-    output: &mut dyn Write,
-    state: &AppState,
-) -> AppResult<Option<User>> {
-    let Some(email) = read_line(input, output, "Email: ")? else {
+async fn register_flow(io: &mut dyn LineIo, state: &AppState) -> AppResult<Option<User>> {
+    let Some(email) = io.read_line("Email: ")? else {
         return Ok(None);
     };
-    let Some(password) = read_line(input, output, "Password: ")? else {
+    let Some(password) = io.read_password("Password: ")? else {
         return Ok(None);
     };
 
     let req = RegisterRequest { email, password };
     if let Err(e) = req.validate() {
-        write_line(output, &format!("Error: {}", AppError::from(e)))?;
+        write_error(io, &AppError::from(e))?;
         return Ok(None);
     }
 
@@ -172,37 +160,24 @@ async fn register_flow(
     {
         Ok((_token, user)) => {
             write_line(
-                output,
+                io,
                 &format!("Registered and logged in as {}", user.email),
             )?;
             Ok(Some(user))
         }
         Err(e) => {
-            write_line(output, &format!("Error: {e}"))?;
+            write_error(io, &e)?;
             Ok(None)
         }
     }
 }
 
-fn write_line(output: &mut dyn Write, text: &str) -> AppResult<()> {
-    writeln!(output, "{text}").map_err(|e| AppError::Internal(format!("write failed: {e}")))
+fn write_line(io: &mut dyn LineIo, text: &str) -> AppResult<()> {
+    io.write_line(text)
 }
 
-fn read_line(
-    input: &mut dyn BufRead,
-    output: &mut dyn Write,
-    prompt: &str,
-) -> AppResult<Option<String>> {
-    write!(output, "{prompt}").map_err(|e| AppError::Internal(format!("write failed: {e}")))?;
-    output
-        .flush()
-        .map_err(|e| AppError::Internal(format!("write failed: {e}")))?;
-    let mut buf = String::new();
-    match input.read_line(&mut buf) {
-        Ok(0) => Ok(None),
-        Ok(_) => Ok(Some(buf.trim().to_string())),
-        Err(e) => Err(AppError::Internal(format!("read failed: {e}"))),
-    }
+fn write_error(io: &mut dyn LineIo, e: &AppError) -> AppResult<()> {
+    io.write_line(&format!("{} {e}", style::red("Error:")))
 }
 
 #[cfg(test)]
@@ -224,7 +199,8 @@ mod tests {
         usd_conversion::seed_usd_rates(&state, dec!(2.8230)).await;
         let mut input = script.as_bytes();
         let mut output = Vec::new();
-        run(&mut input, &mut output, state).await.unwrap();
+        let mut io = crate::cli::line_io::PlainLineIo::new(&mut input, &mut output);
+        run(&mut io, state).await.unwrap();
         String::from_utf8(output).unwrap()
     }
 
