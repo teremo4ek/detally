@@ -112,10 +112,10 @@ Grammar and execute share one file, so both land in this task; the tree stays gr
 - [x] run `cargo test` — green before Task 4
 
 ### Task 4: Verify acceptance criteria
-- [ ] verify all Overview requirements: USD default, `native` opt-in, month/year timeline grouping, month CLI default, web month/year + 400 on unknown `group_by`
-- [ ] verify edge cases: empty-selection message unchanged; NULL `amount_usd` rows excluded and captioned; mixed-currency warning; bare period words rejected; duplicate `native` rejected
-- [ ] run `cargo clippy` and full `cargo test`; receipt ⚙ tests with local `pdftotext`
-- [ ] verify no schema/migration changes and no `query!` macro drift
+- [x] verify all Overview requirements: USD default, `native` opt-in, month/year timeline grouping, month CLI default, web month/year + 400 on unknown `group_by`
+- [x] verify edge cases: empty-selection message unchanged; NULL `amount_usd` rows excluded and captioned; mixed-currency warning; bare period words rejected; duplicate `native` rejected
+- [x] run `cargo clippy` and full `cargo test`; receipt ⚙ tests with local `pdftotext`
+- [x] verify no schema/migration changes and no `query!` macro drift
 
 ### Task 5: [Final] Update documentation
 - [ ] update CLAUDE.md CLI Mode section: `stats [summary|category|account|timeline [day|week|month|year]] [native] [from <date>] [to <date>]`, USD default + `native`, timeline month default; add a Gotcha if the NULL-exclusion/caption behavior warrants one
