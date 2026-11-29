@@ -60,6 +60,9 @@ const STATS_WORDS: &[&str] = &[
     "timeline",
     "day",
     "week",
+    "month",
+    "year",
+    "native",
     "from",
     "to",
 ];
@@ -235,6 +238,17 @@ mod tests {
         let files = FilenameCompleter::new();
         let (_, pairs) = complete_line("stats tim", 9, &files);
         assert_eq!(pairs_text(&pairs), vec!["timeline"]);
+    }
+
+    #[test]
+    fn test_complete_stats_native_and_period_words() {
+        let files = FilenameCompleter::new();
+        let (_, pairs) = complete_line("stats na", 8, &files);
+        assert_eq!(pairs_text(&pairs), vec!["native"]);
+        let (_, pairs) = complete_line("stats mo", 8, &files);
+        assert_eq!(pairs_text(&pairs), vec!["month"]);
+        let (_, pairs) = complete_line("stats ye", 8, &files);
+        assert_eq!(pairs_text(&pairs), vec!["year"]);
     }
 
     #[test]

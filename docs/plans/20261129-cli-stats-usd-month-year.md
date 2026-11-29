@@ -88,17 +88,17 @@ CLI `stats` today aggregates the raw `amount` column, silently mixing currencies
 
 Grammar and execute share one file, so both land in this task; the tree stays green because Task 1 already made the service calls kind-aware.
 
-- [ ] `Command::Stats` gains `kind: AmountKind` (default `AmountKind::Usd`); delete the CLI-local `GroupBy` enum and use the service one in `StatsView::Timeline`; extend the `execute` destructure to `view, kind, from, to` and the `GroupBy` match with Month/Year arms in the same task
-- [ ] parse `native` as a positional modifier anywhere in the stats args; duplicate → `BadRequest("duplicate 'native'")`
-- [ ] timeline period: peek the next token through `GroupBy::parse` (consume when parseable), otherwise default `GroupBy::Month`; bare `day`/`week`/`month`/`year` outside the timeline position → the existing "only valid right after 'timeline'" error
-- [ ] `execute` Stats: read-only — no `convert_to_usd`; pass `kind` to `summary`/`by_category`/`by_account`/`timeline` and the no-view overview composition
-- [ ] Usd caption above the tables: `All amounts in USD`, or `All amounts in USD (N expenses excluded, no USD amount)` when any `amount_usd` is NULL (N = NULL rows in the selection); Native caption: `Mixed currencies (BYN, USD): native sums are not comparable` (distinct currencies sorted, comma-joined) only when the selection has more than one distinct currency
-- [ ] extend `STATS_WORDS` with `month`, `year`, `native`
-- [ ] rework the existing execute stats tests (`test_execute_stats_overview`, `test_execute_stats_date_filter`): they assert native BYN sums with no rates seeded and break under the USD default — keep their assertions via `stats native`
-- [ ] new execute unit tests, offline recipe: `usd_conversion::seed_usd_rate` for every fixture date → `expense_service::import_csv` → `usd_conversion::convert_to_usd` (`import_csv` alone does NOT convert — only `import_bytes` does). Cases: Usd sums + caption; native sums; excluded caption with an unconverted EUR row; mixed-currency warning; `stats timeline` defaults to month keys
-- [ ] parser tests: `native` at start/middle/end of args, duplicate `native` error, month/year after timeline, bare month/year errors, defaults (`timeline` → `Month`, kind → `Usd`) folded into existing default tests
-- [ ] check `session.rs` stats tests (`test_register_upload_stats` asserts no sums — expected green; adjust only if something else breaks)
-- [ ] run `cargo test` — green before Task 3
+- [x] `Command::Stats` gains `kind: AmountKind` (default `AmountKind::Usd`); delete the CLI-local `GroupBy` enum and use the service one in `StatsView::Timeline`; extend the `execute` destructure to `view, kind, from, to` and the `GroupBy` match with Month/Year arms in the same task
+- [x] parse `native` as a positional modifier anywhere in the stats args; duplicate → `BadRequest("duplicate 'native'")`
+- [x] timeline period: peek the next token through `GroupBy::parse` (consume when parseable), otherwise default `GroupBy::Month`; bare `day`/`week`/`month`/`year` outside the timeline position → the existing "only valid right after 'timeline'" error
+- [x] `execute` Stats: read-only — no `convert_to_usd`; pass `kind` to `summary`/`by_category`/`by_account`/`timeline` and the no-view overview composition
+- [x] Usd caption above the tables: `All amounts in USD`, or `All amounts in USD (N expenses excluded, no USD amount)` when any `amount_usd` is NULL (N = NULL rows in the selection); Native caption: `Mixed currencies (BYN, USD): native sums are not comparable` (distinct currencies sorted, comma-joined) only when the selection has more than one distinct currency
+- [x] extend `STATS_WORDS` with `month`, `year`, `native`
+- [x] rework the existing execute stats tests (`test_execute_stats_overview`, `test_execute_stats_date_filter`): they assert native BYN sums with no rates seeded and break under the USD default — keep their assertions via `stats native`
+- [x] new execute unit tests, offline recipe: `usd_conversion::seed_usd_rate` for every fixture date → `expense_service::import_csv` → `usd_conversion::convert_to_usd` (`import_csv` alone does NOT convert — only `import_bytes` does). Cases: Usd sums + caption; native sums; excluded caption with an unconverted EUR row; mixed-currency warning; `stats timeline` defaults to month keys
+- [x] parser tests: `native` at start/middle/end of args, duplicate `native` error, month/year after timeline, bare month/year errors, defaults (`timeline` → `Month`, kind → `Usd`) folded into existing default tests
+- [x] check `session.rs` stats tests (`test_register_upload_stats` asserts no sums — expected green; adjust only if something else breaks)
+- [x] run `cargo test` — green before Task 3
 
 ### Task 3: Help rendering and CLI e2e tests
 
