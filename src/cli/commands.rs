@@ -3,6 +3,7 @@ use uuid::Uuid;
 
 use crate::common::error::{AppError, AppResult};
 use crate::common::models::ReceiptStatus;
+use crate::common::services::analytics_service::AmountKind;
 use crate::common::services::expense_service::{self, UploadOutcome};
 use crate::common::services::{analytics_service, receipt_service};
 use crate::common::state::AppState;
@@ -229,24 +230,33 @@ pub async fn execute(state: &AppState, user_id: Uuid, command: &Command) -> AppR
             let rendered = match view {
                 None => format!(
                     "{}\n\n{}",
-                    views::render_summary(&analytics_service::summary(&expenses)),
-                    views::render_categories(&analytics_service::by_category(&expenses))
+                    views::render_summary(&analytics_service::summary(&expenses, AmountKind::Native)),
+                    views::render_categories(&analytics_service::by_category(
+                        &expenses,
+                        AmountKind::Native
+                    ))
                 ),
-                Some(StatsView::Summary) => {
-                    views::render_summary(&analytics_service::summary(&expenses))
-                }
-                Some(StatsView::Category) => {
-                    views::render_categories(&analytics_service::by_category(&expenses))
-                }
-                Some(StatsView::Account) => {
-                    views::render_accounts(&analytics_service::by_account(&expenses))
-                }
+                Some(StatsView::Summary) => views::render_summary(&analytics_service::summary(
+                    &expenses,
+                    AmountKind::Native,
+                )),
+                Some(StatsView::Category) => views::render_categories(
+                    &analytics_service::by_category(&expenses, AmountKind::Native),
+                ),
+                Some(StatsView::Account) => views::render_accounts(&analytics_service::by_account(
+                    &expenses,
+                    AmountKind::Native,
+                )),
                 Some(StatsView::Timeline { group_by }) => {
-                    let group_by = match group_by {
-                        GroupBy::Day => "day",
-                        GroupBy::Week => "week",
+                    let service_group_by = match group_by {
+                        GroupBy::Day => analytics_service::GroupBy::Day,
+                        GroupBy::Week => analytics_service::GroupBy::Week,
                     };
-                    views::render_timeline(&analytics_service::timeline(&expenses, group_by))
+                    views::render_timeline(&analytics_service::timeline(
+                        &expenses,
+                        service_group_by,
+                        AmountKind::Native,
+                    ))
                 }
             };
             Ok(Outcome::Output(rendered))

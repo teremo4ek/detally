@@ -181,6 +181,82 @@ async fn test_timeline() {
     assert!(body.is_array());
 }
 
+async fn timeline_response(
+    app: &axum::Router,
+    token: &str,
+    query: &str,
+) -> (StatusCode, serde_json::Value) {
+    let res = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri(format!("/api/analytics/timeline{query}"))
+                .header("authorization", common::auth_header(token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let status = res.status();
+    let body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    (status, body)
+}
+
+fn timeline_periods(body: &serde_json::Value) -> Vec<&str> {
+    body.as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["period"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn test_timeline_group_by_month() {
+    let (app, token, _) = setup_with_expenses().await;
+    let (status, body) = timeline_response(&app, &token, "?group_by=month").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(timeline_periods(&body), ["2026-04", "2026-05"]);
+}
+
+#[tokio::test]
+async fn test_timeline_group_by_year() {
+    let (app, token, _) = setup_with_expenses().await;
+    let (status, body) = timeline_response(&app, &token, "?group_by=year").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(timeline_periods(&body), ["2026"]);
+}
+
+#[tokio::test]
+async fn test_timeline_unknown_group_by_is_bad_request() {
+    let (app, token, _) = setup_with_expenses().await;
+    let (status, body) = timeline_response(&app, &token, "?group_by=fortnight").await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"].as_str().unwrap().contains("group_by"));
+}
+
+#[tokio::test]
+async fn test_timeline_without_group_by_defaults_to_day() {
+    let (app, token, _) = setup_with_expenses().await;
+    let (status, body) = timeline_response(&app, &token, "").await;
+
+    assert_eq!(status, StatusCode::OK);
+    let periods = timeline_periods(&body);
+    assert_eq!(periods.len(), 11);
+    for period in periods {
+        assert!(chrono::NaiveDate::parse_from_str(period, "%Y-%m-%d").is_ok());
+    }
+}
+
 #[tokio::test]
 async fn test_analytics_without_auth() {
     let app = common::create_test_app().await;

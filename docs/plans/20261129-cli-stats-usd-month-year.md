@@ -68,16 +68,16 @@ CLI `stats` today aggregates the raw `amount` column, silently mixing currencies
 
 `cargo test --lib` compiles the whole crate (`lib.rs` exposes `cli` and `web`), so the signature changes and every call site land together in this task.
 
-- [ ] add `pub enum AmountKind { Native, Usd }` and `pub enum GroupBy { Day, Week, Month, Year }` (derive `Debug, Clone, Copy, PartialEq, Eq`) plus `pub fn GroupBy::parse(&str) -> Option<GroupBy>` for `day|week|month|year`
-- [ ] add a private per-row amount selector (`Native → Some(e.amount)`, `Usd → e.amount_usd`); refactor `summary(&[Expense], kind)` to absorb `summary_usd` and delete `summary_usd`
-- [ ] refactor `by_category(&[Expense], kind)` and `by_account(&[Expense], kind)` to aggregate through the selector (NULL rows excluded in Usd; percentages from the selected total)
-- [ ] refactor `timeline(&[Expense], GroupBy, kind)`; month key `format!("{}-{:02}", date.year(), date.month())`, year key `date.year().to_string()`
-- [ ] web handlers: `summary` keeps `convert_to_usd`, calls `summary(&expenses, AmountKind::Usd)`; `by_category`/`by_account` pass `AmountKind::Native` (wire behavior unchanged); `timeline` parses `group_by` via `GroupBy::parse` — unknown value → `BadRequest` (was a silent day fallback), missing → `GroupBy::Day`
-- [ ] CLI call sites in `commands.rs` pass `AmountKind::Native` and map the local `GroupBy` to the service enum (behavior unchanged; grammar and execute work follows in Task 2)
-- [ ] update existing unit tests to the new signatures (`summary_usd` test becomes `summary(Usd)`; `timeline("day")` becomes `GroupBy::Day`) and `tests/analytics_tests.rs` for unchanged wire behavior
-- [ ] new unit tests: month/year grouping keys; Usd aggregation excludes NULL rows for summary/category/account/timeline; category percentage computed from the Usd total
-- [ ] new integration tests: `group_by=month` and `group_by=year` period keys; unknown `group_by` → 400; omitted `group_by` → day keys (web default deliberately diverges from the CLI's Month)
-- [ ] run `cargo test` — green before Task 2
+- [x] add `pub enum AmountKind { Native, Usd }` and `pub enum GroupBy { Day, Week, Month, Year }` (derive `Debug, Clone, Copy, PartialEq, Eq`) plus `pub fn GroupBy::parse(&str) -> Option<GroupBy>` for `day|week|month|year`
+- [x] add a private per-row amount selector (`Native → Some(e.amount)`, `Usd → e.amount_usd`); refactor `summary(&[Expense], kind)` to absorb `summary_usd` and delete `summary_usd`
+- [x] refactor `by_category(&[Expense], kind)` and `by_account(&[Expense], kind)` to aggregate through the selector (NULL rows excluded in Usd; percentages from the selected total)
+- [x] refactor `timeline(&[Expense], GroupBy, kind)`; month key `format!("{}-{:02}", date.year(), date.month())`, year key `date.year().to_string()`
+- [x] web handlers: `summary` keeps `convert_to_usd`, calls `summary(&expenses, AmountKind::Usd)`; `by_category`/`by_account` pass `AmountKind::Native` (wire behavior unchanged); `timeline` parses `group_by` via `GroupBy::parse` — unknown value → `BadRequest` (was a silent day fallback), missing → `GroupBy::Day`
+- [x] CLI call sites in `commands.rs` pass `AmountKind::Native` and map the local `GroupBy` to the service enum (behavior unchanged; grammar and execute work follows in Task 2)
+- [x] update existing unit tests to the new signatures (`summary_usd` test becomes `summary(Usd)`; `timeline("day")` becomes `GroupBy::Day`) and `tests/analytics_tests.rs` for unchanged wire behavior
+- [x] new unit tests: month/year grouping keys; Usd aggregation excludes NULL rows for summary/category/account/timeline; category percentage computed from the Usd total
+- [x] new integration tests: `group_by=month` and `group_by=year` period keys; unknown `group_by` → 400; omitted `group_by` → day keys (web default deliberately diverges from the CLI's Month)
+- [x] run `cargo test` — green before Task 2
 
 ### Task 2: CLI grammar and execute — native modifier, month/year words, USD captions
 
