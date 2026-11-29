@@ -106,10 +106,10 @@ Grammar and execute share one file, so both land in this task; the tree stays gr
 - Modify: `src/cli/views.rs`
 - Modify: `tests/cli_tests.rs`
 
-- [ ] `render_help`: timeline row `stats timeline [day|week|month|year] [from <date>] [to <date>]`, command column width 51 → 62; footnote `Amounts are in USD; add 'native' for original currencies.` under the dates line
-- [ ] update `test_render_help_matches_legacy_layout` expected text (and any width-pinned help assertions)
-- [ ] e2e tests (real binary, `seed_fixture_rates` before run, offline): `stats` shows USD sums + `All amounts in USD` caption (fixture has one EUR row → the excluded-count caption appears); `stats native` shows native sums + mixed-currencies warning (fixture mixes BYN/EUR/USD); `stats timeline` defaults to month keys; `stats timeline year` groups by year
-- [ ] run `cargo test` — green before Task 4
+- [x] `render_help`: timeline row `stats timeline [day|week|month|year] [from <date>] [to <date>]`, command column width 51 → 62; footnote `Amounts are in USD; add 'native' for original currencies.` under the dates line
+- [x] update `test_render_help_matches_legacy_layout` expected text (and any width-pinned help assertions)
+- [x] e2e tests (real binary, `seed_fixture_rates` before run, offline): `stats` shows USD sums + `All amounts in USD` caption (fixture has one EUR row → the excluded-count caption appears); `stats native` shows native sums + mixed-currencies warning (fixture mixes BYN/EUR/USD); `stats timeline` defaults to month keys; `stats timeline year` groups by year
+- [x] run `cargo test` — green before Task 4
 
 ### Task 4: Verify acceptance criteria
 - [ ] verify all Overview requirements: USD default, `native` opt-in, month/year timeline grouping, month CLI default, web month/year + 400 on unknown `group_by`

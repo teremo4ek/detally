@@ -3,6 +3,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use rust_decimal::{Decimal, dec};
+
 fn temp_db_url() -> (String, PathBuf) {
     let path =
         std::env::temp_dir().join(format!("expense_tracker_test_{}.db", uuid::Uuid::new_v4()));
@@ -75,6 +77,10 @@ fn receipt_match_fixture_path() -> String {
         .to_str()
         .unwrap()
         .to_string()
+}
+
+fn timeline_row(period: &str, income: Decimal, expense: Decimal) -> String {
+    format!("{period:<25}{income:>10.2}{expense:>10.2}")
 }
 
 async fn seed_rate_for(db_url: &str, date: chrono::NaiveDate) {
@@ -297,5 +303,78 @@ async fn cli_reupload_dedup() {
     assert!(stdout.contains("Skipped 41 duplicates (already imported)"));
     assert!(stdout.contains("Total income"));
 
+    cleanup_db(&db_path);
+}
+
+#[tokio::test]
+async fn cli_stats_usd_default_with_excluded_caption() {
+    let (db_url, db_path) = temp_db_url();
+    seed_fixture_rates(&db_url).await;
+    let script = format!(
+        "2\nuser@example.com\npassword123\nupload {}\nstats\nexit\n",
+        fixture_path()
+    );
+    let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("Converted 40 expenses to USD"));
+    assert!(stdout.contains("All amounts in USD (1 expenses excluded, no USD amount)"));
+    assert!(stdout.contains("280.90"));
+    assert!(stdout.contains("199.47"));
+    assert!(stdout.contains("81.43"));
+    assert!(!stdout.contains("793.00"));
+    assert!(!stdout.contains("559.17"));
+    cleanup_db(&db_path);
+}
+
+#[tokio::test]
+async fn cli_stats_native_mixed_currencies() {
+    let (db_url, db_path) = temp_db_url();
+    seed_fixture_rates(&db_url).await;
+    let script = format!(
+        "2\nuser@example.com\npassword123\nupload {}\nstats native\nexit\n",
+        fixture_path()
+    );
+    let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("Mixed currencies (BYN, EUR, USD): native sums are not comparable"));
+    assert!(stdout.contains("793.00"));
+    assert!(stdout.contains("559.17"));
+    assert!(stdout.contains("233.83"));
+    assert!(!stdout.contains("amounts in USD"));
+    cleanup_db(&db_path);
+}
+
+#[tokio::test]
+async fn cli_stats_timeline_defaults_to_month() {
+    let (db_url, db_path) = temp_db_url();
+    seed_fixture_rates(&db_url).await;
+    let script = format!(
+        "2\nuser@example.com\npassword123\nupload {}\nstats timeline\nexit\n",
+        fixture_path()
+    );
+    let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("All amounts in USD (1 expenses excluded, no USD amount)"));
+    assert!(stdout.contains(&timeline_row("2026-04", dec!(180.65), dec!(135.70))));
+    assert!(stdout.contains(&timeline_row("2026-05", dec!(100.25), dec!(63.77))));
+    assert!(!stdout.contains("2026-04-22"));
+    assert!(!stdout.contains(" - 2026"));
+    cleanup_db(&db_path);
+}
+
+#[tokio::test]
+async fn cli_stats_timeline_year_grouping() {
+    let (db_url, db_path) = temp_db_url();
+    seed_fixture_rates(&db_url).await;
+    let script = format!(
+        "2\nuser@example.com\npassword123\nupload {}\nstats timeline year\nexit\n",
+        fixture_path()
+    );
+    let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("All amounts in USD (1 expenses excluded, no USD amount)"));
+    assert!(stdout.contains(&timeline_row("2026", dec!(280.90), dec!(199.47))));
+    assert!(!stdout.contains("2026-04"));
+    assert!(!stdout.contains(" - 2026"));
     cleanup_db(&db_path);
 }

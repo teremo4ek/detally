@@ -11,7 +11,7 @@ pub fn render_help() -> String {
         ("stats summary [from <date>] [to <date>]", "totals"),
         ("stats category [from <date>] [to <date>]", "spending by category"),
         ("stats account [from <date>] [to <date>]", "income/expense by account"),
-        ("stats timeline [day|week] [from <date>] [to <date>]", "spending over time"),
+        ("stats timeline [day|week|month|year] [from <date>] [to <date>]", "spending over time"),
         ("receipts", "show pending receipts (waiting for a matching CSV import)"),
         ("help", "show this help"),
         ("exit", "quit"),
@@ -23,11 +23,12 @@ pub fn render_help() -> String {
         lines.push(format!(
             "  {}{}  {}",
             style::bold(verb),
-            format_args!("{:<width$}", rest, width = 51 - verb.len()),
+            format_args!("{:<width$}", rest, width = 62 - verb.len()),
             desc
         ));
     }
     lines.push("Dates are YYYY-MM-DD.".into());
+    lines.push("Amounts are in USD; add 'native' for original currencies.".into());
     lines.join("\n")
 }
 
@@ -119,16 +120,17 @@ mod tests {
         let out = render_help();
         let expected = "\
 Commands:
-  upload <path|url>                                    import a Monefy CSV, Euroopt PDF/HTML receipt, or receipt URL
-  stats [from <date>] [to <date>]                      overview: summary + category breakdown
-  stats summary [from <date>] [to <date>]              totals
-  stats category [from <date>] [to <date>]             spending by category
-  stats account [from <date>] [to <date>]              income/expense by account
-  stats timeline [day|week] [from <date>] [to <date>]  spending over time
-  receipts                                             show pending receipts (waiting for a matching CSV import)
-  help                                                 show this help
-  exit                                                 quit
-Dates are YYYY-MM-DD.";
+  upload <path|url>                                               import a Monefy CSV, Euroopt PDF/HTML receipt, or receipt URL
+  stats [from <date>] [to <date>]                                 overview: summary + category breakdown
+  stats summary [from <date>] [to <date>]                         totals
+  stats category [from <date>] [to <date>]                        spending by category
+  stats account [from <date>] [to <date>]                         income/expense by account
+  stats timeline [day|week|month|year] [from <date>] [to <date>]  spending over time
+  receipts                                                        show pending receipts (waiting for a matching CSV import)
+  help                                                            show this help
+  exit                                                            quit
+Dates are YYYY-MM-DD.
+Amounts are in USD; add 'native' for original currencies.";
         assert_eq!(out, expected);
     }
 
