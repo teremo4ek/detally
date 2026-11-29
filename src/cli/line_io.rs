@@ -12,6 +12,9 @@ use crate::common::error::{AppError, AppResult};
 
 pub(crate) trait LineIo {
     fn read_line(&mut self, prompt: &str) -> AppResult<Option<String>>;
+    fn read_auth_line(&mut self, prompt: &str) -> AppResult<Option<String>> {
+        self.read_line(prompt)
+    }
     fn write_line(&mut self, text: &str) -> AppResult<()>;
     fn read_password(&mut self, prompt: &str) -> AppResult<Option<String>> {
         self.read_line(prompt)
@@ -125,7 +128,7 @@ impl Hinter for CliHelper {
 
 impl Highlighter for CliHelper {
     fn highlight_hint<'h>(&self, hint: &'h str) -> std::borrow::Cow<'h, str> {
-        std::borrow::Cow::Owned(format!("\x1b[90m{hint}\x1b[0m"))
+        std::borrow::Cow::Owned(super::style::dim(hint))
     }
 }
 
@@ -135,6 +138,7 @@ impl Helper for CliHelper {}
 
 pub(crate) struct EditorLineIo {
     editor: Editor<CliHelper, DefaultHistory>,
+    auth_editor: Editor<(), DefaultHistory>,
 }
 
 impl EditorLineIo {
@@ -142,28 +146,36 @@ impl EditorLineIo {
         let config = Config::builder()
             .completion_type(CompletionType::List)
             .build();
-        let mut editor = Editor::with_config(config)
+        let mut editor = Editor::with_config(config.clone())
             .map_err(|e| AppError::Internal(format!("terminal init failed: {e}")))?;
         editor.set_helper(Some(CliHelper::new()));
-        Ok(Self { editor })
+        let auth_editor = Editor::with_config(config)
+            .map_err(|e| AppError::Internal(format!("terminal init failed: {e}")))?;
+        Ok(Self { editor, auth_editor })
+    }
+}
+
+fn map_readline(res: rustyline::Result<String>) -> AppResult<Option<String>> {
+    match res {
+        Ok(line) => Ok(Some(line.trim().to_string())),
+        Err(ReadlineError::Interrupted | ReadlineError::Eof) => Ok(None),
+        Err(e) => Err(AppError::Internal(format!("read failed: {e}"))),
     }
 }
 
 impl LineIo for EditorLineIo {
     fn read_line(&mut self, prompt: &str) -> AppResult<Option<String>> {
-        match self.editor.readline(prompt) {
-            Ok(line) => Ok(Some(line.trim().to_string())),
-            Err(ReadlineError::Interrupted | ReadlineError::Eof) => Ok(None),
-            Err(e) => Err(AppError::Internal(format!("read failed: {e}"))),
-        }
+        map_readline(self.editor.readline(prompt))
+    }
+
+    fn read_auth_line(&mut self, prompt: &str) -> AppResult<Option<String>> {
+        map_readline(self.auth_editor.readline(prompt))
     }
 
     fn read_password(&mut self, prompt: &str) -> AppResult<Option<String>> {
         match rpassword::prompt_password(prompt) {
             Ok(password) => Ok(Some(password.trim().to_string())),
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::Interrupted | std::io::ErrorKind::UnexpectedEof) => {
-                Ok(None)
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(None),
             Err(e) => Err(AppError::Internal(format!("read failed: {e}"))),
         }
     }
@@ -275,6 +287,17 @@ mod tests {
     }
 
     #[test]
+    fn test_highlight_hint_respects_color_gate() {
+        let _guard = crate::cli::style::lock_style();
+        let helper = CliHelper::new();
+        crate::cli::style::set_for_test(false);
+        assert_eq!(helper.highlight_hint("load").as_ref(), "load");
+        crate::cli::style::set_for_test(true);
+        assert_eq!(helper.highlight_hint("load").as_ref(), "\x1b[90mload\x1b[0m");
+        crate::cli::style::set_for_test(false);
+    }
+
+    #[test]
     fn test_plain_read_line_writes_prompt_and_trims() {
         let mut input = "  hello  \nsecond\n".as_bytes();
         let mut output = Vec::new();
@@ -295,6 +318,19 @@ mod tests {
             Some("password123".to_string())
         );
         assert!(String::from_utf8(output).unwrap().contains("Password: "));
+    }
+
+    #[test]
+    fn test_plain_read_auth_line_reads_ordinary_line() {
+        let mut input = "user@example.com\n".as_bytes();
+        let mut output = Vec::new();
+        let mut io = PlainLineIo::new(&mut input, &mut output);
+        assert_eq!(
+            io.read_auth_line("Email: ").unwrap(),
+            Some("user@example.com".to_string())
+        );
+        assert_eq!(io.read_auth_line("x").unwrap(), None);
+        assert_eq!(String::from_utf8(output).unwrap(), "Email: x");
     }
 
     #[test]

@@ -31,7 +31,7 @@ pub async fn run() {
     #[cfg(debug_assertions)]
     debug_setup::seed_debug_user(&state).await;
     style::enable_if_supported();
-    let result = if io::stdin().is_terminal()
+    let result = if should_use_editor(io::stdin().is_terminal(), io::stdout().is_terminal())
         && let Ok(mut editor_io) = line_io::EditorLineIo::new()
     {
         session::run(&mut editor_io, state).await
@@ -44,4 +44,21 @@ pub async fn run() {
     if let Err(e) = result {
         eprintln!("{e}");
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_should_use_editor_requires_both_ttys() {
+        assert!(should_use_editor(true, true));
+        assert!(!should_use_editor(true, false));
+        assert!(!should_use_editor(false, true));
+        assert!(!should_use_editor(false, false));
+    }
+}
+
+fn should_use_editor(stdin_tty: bool, stdout_tty: bool) -> bool {
+    stdin_tty && stdout_tty
 }

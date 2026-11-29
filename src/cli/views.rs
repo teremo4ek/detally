@@ -112,16 +112,10 @@ pub fn render_pending_receipts(receipts: &[Receipt]) -> String {
 mod tests {
     use super::*;
     use rust_decimal::dec;
-    use std::sync::{Mutex, OnceLock};
-
-    fn style_lock() -> &'static Mutex<()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-    }
 
     #[test]
     fn test_render_help_matches_legacy_layout() {
-        let _guard = style_lock().lock().unwrap();
+        let _guard = super::super::style::lock_style();
         let out = render_help();
         let expected = "\
 Commands:
@@ -140,7 +134,7 @@ Dates are YYYY-MM-DD.";
 
     #[test]
     fn test_render_summary_colored_when_enabled() {
-        let _guard = style_lock().lock().unwrap();
+        let _guard = super::super::style::lock_style();
         let s = SummaryResponse {
             total_income: dec!(1000.0),
             total_expense: dec!(400.0),

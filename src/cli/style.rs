@@ -29,9 +29,19 @@ pub(crate) fn green(text: &str) -> String {
     wrap(text, "\x1b[32m")
 }
 
+pub(crate) fn dim(text: &str) -> String {
+    wrap(text, "\x1b[90m")
+}
+
 #[cfg(test)]
 pub(crate) fn set_for_test(enabled: bool) {
     ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub(crate) fn lock_style() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(())).lock().unwrap()
 }
 
 #[cfg(test)]
@@ -40,6 +50,7 @@ mod tests {
 
     #[test]
     fn test_wrap_respects_enabled_flag() {
+        let _guard = lock_style();
         assert_eq!(bold("Commands:"), "Commands:");
         assert_eq!(red("Error:"), "Error:");
         assert_eq!(green("100.00"), "100.00");

@@ -48,6 +48,12 @@ pub(crate) async fn run(io: &mut dyn LineIo, state: AppState) -> AppResult<()> {
     Ok(())
 }
 
+enum AuthFlow {
+    Authenticated(User),
+    Retry,
+    Exit,
+}
+
 async fn authenticate(io: &mut dyn LineIo, state: &AppState) -> AppResult<Option<User>> {
     loop {
         write_line(io, "1) Login")?;
@@ -57,20 +63,20 @@ async fn authenticate(io: &mut dyn LineIo, state: &AppState) -> AppResult<Option
             io,
             &format!("3) Continue as debug user ({})", debug_setup::DEBUG_EMAIL),
         )?;
-        let Some(choice) = io.read_line("Choose: ")? else {
+        let Some(choice) = io.read_auth_line("Choose: ")? else {
             return Ok(None);
         };
         match choice.as_str() {
-            "1" => {
-                if let Some(user) = login_flow(io, state).await? {
-                    return Ok(Some(user));
-                }
-            }
-            "2" => {
-                if let Some(user) = register_flow(io, state).await? {
-                    return Ok(Some(user));
-                }
-            }
+            "1" => match login_flow(io, state).await? {
+                AuthFlow::Authenticated(user) => return Ok(Some(user)),
+                AuthFlow::Exit => return Ok(None),
+                AuthFlow::Retry => {}
+            },
+            "2" => match register_flow(io, state).await? {
+                AuthFlow::Authenticated(user) => return Ok(Some(user)),
+                AuthFlow::Exit => return Ok(None),
+                AuthFlow::Retry => {}
+            },
             #[cfg(debug_assertions)]
             "3" => {
                 debug_setup::seed_debug_user(state).await;
@@ -101,18 +107,18 @@ async fn authenticate(io: &mut dyn LineIo, state: &AppState) -> AppResult<Option
     }
 }
 
-async fn login_flow(io: &mut dyn LineIo, state: &AppState) -> AppResult<Option<User>> {
-    let Some(email) = io.read_line("Email: ")? else {
-        return Ok(None);
+async fn login_flow(io: &mut dyn LineIo, state: &AppState) -> AppResult<AuthFlow> {
+    let Some(email) = io.read_auth_line("Email: ")? else {
+        return Ok(AuthFlow::Exit);
     };
     let Some(password) = io.read_password("Password: ")? else {
-        return Ok(None);
+        return Ok(AuthFlow::Exit);
     };
 
     let req = LoginRequest { email, password };
     if let Err(e) = req.validate() {
         write_error(io, &AppError::from(e))?;
-        return Ok(None);
+        return Ok(AuthFlow::Retry);
     }
 
     match auth_service::login(
@@ -126,27 +132,27 @@ async fn login_flow(io: &mut dyn LineIo, state: &AppState) -> AppResult<Option<U
     {
         Ok((_token, user)) => {
             write_line(io, &format!("Logged in as {}", user.email))?;
-            Ok(Some(user))
+            Ok(AuthFlow::Authenticated(user))
         }
         Err(e) => {
             write_error(io, &e)?;
-            Ok(None)
+            Ok(AuthFlow::Retry)
         }
     }
 }
 
-async fn register_flow(io: &mut dyn LineIo, state: &AppState) -> AppResult<Option<User>> {
-    let Some(email) = io.read_line("Email: ")? else {
-        return Ok(None);
+async fn register_flow(io: &mut dyn LineIo, state: &AppState) -> AppResult<AuthFlow> {
+    let Some(email) = io.read_auth_line("Email: ")? else {
+        return Ok(AuthFlow::Exit);
     };
     let Some(password) = io.read_password("Password: ")? else {
-        return Ok(None);
+        return Ok(AuthFlow::Exit);
     };
 
     let req = RegisterRequest { email, password };
     if let Err(e) = req.validate() {
         write_error(io, &AppError::from(e))?;
-        return Ok(None);
+        return Ok(AuthFlow::Retry);
     }
 
     match auth_service::register(
@@ -163,11 +169,11 @@ async fn register_flow(io: &mut dyn LineIo, state: &AppState) -> AppResult<Optio
                 io,
                 &format!("Registered and logged in as {}", user.email),
             )?;
-            Ok(Some(user))
+            Ok(AuthFlow::Authenticated(user))
         }
         Err(e) => {
             write_error(io, &e)?;
-            Ok(None)
+            Ok(AuthFlow::Retry)
         }
     }
 }
@@ -222,6 +228,21 @@ mod tests {
         assert!(out.contains("Converted 40 expenses to USD"));
         assert!(out.contains("Total income"));
         assert!(out.contains("Bye!"));
+    }
+
+    #[tokio::test]
+    async fn test_eof_at_auth_subprompt_exits_without_menu_reprint() {
+        let out = run_script("1\n").await;
+        assert!(out.contains("Email: "));
+        assert!(out.contains("Bye!"));
+        assert_eq!(out.matches("1) Login").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_eof_at_password_prompt_exits_without_menu_reprint() {
+        let out = run_script("1\nnew@example.com\n").await;
+        assert!(out.contains("Bye!"));
+        assert_eq!(out.matches("1) Login").count(), 1);
     }
 
     #[tokio::test]
