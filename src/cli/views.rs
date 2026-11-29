@@ -2,30 +2,61 @@ use crate::common::models::{
     AccountBreakdown, CategoryBreakdown, Receipt, SummaryResponse, TimelinePoint,
 };
 
-pub const HELP: &str = "\
-Commands:
-  upload <path|url>                                    import a Monefy CSV, Euroopt PDF/HTML receipt, or receipt URL
-  stats [from <date>] [to <date>]                      overview: summary + category breakdown
-  stats summary [from <date>] [to <date>]              totals
-  stats category [from <date>] [to <date>]             spending by category
-  stats account [from <date>] [to <date>]              income/expense by account
-  stats timeline [day|week] [from <date>] [to <date>]  spending over time
-  receipts                                             show pending receipts (waiting for a matching CSV import)
-  help                                                 show this help
-  exit                                                 quit
-Dates are YYYY-MM-DD.";
+use super::style;
+
+pub fn render_help() -> String {
+    let commands = [
+        ("upload <path|url>", "import a Monefy CSV, Euroopt PDF/HTML receipt, or receipt URL"),
+        ("stats [from <date>] [to <date>]", "overview: summary + category breakdown"),
+        ("stats summary [from <date>] [to <date>]", "totals"),
+        ("stats category [from <date>] [to <date>]", "spending by category"),
+        ("stats account [from <date>] [to <date>]", "income/expense by account"),
+        ("stats timeline [day|week] [from <date>] [to <date>]", "spending over time"),
+        ("receipts", "show pending receipts (waiting for a matching CSV import)"),
+        ("help", "show this help"),
+        ("exit", "quit"),
+    ];
+    let mut lines = vec![style::bold("Commands:")];
+    for (name, desc) in commands {
+        let verb = name.split(' ').next().unwrap_or(name);
+        let rest = &name[verb.len()..];
+        lines.push(format!(
+            "  {}{}  {}",
+            style::bold(verb),
+            format_args!("{:<width$}", rest, width = 51 - verb.len()),
+            desc
+        ));
+    }
+    lines.push("Dates are YYYY-MM-DD.".into());
+    lines.join("\n")
+}
 
 pub fn render_summary(s: &SummaryResponse) -> String {
     let lines = [
-        format!("{:<14}{:>12.2}", "Total income", s.total_income),
-        format!("{:<14}{:>12.2}", "Total expense", s.total_expense),
-        format!("{:<14}{:>12.2}", "Net", s.net),
+        format!(
+            "{}{}",
+            format_args!("{:<14}", "Total income"),
+            style::green(&format!("{:>12.2}", s.total_income))
+        ),
+        format!(
+            "{}{}",
+            format_args!("{:<14}", "Total expense"),
+            style::red(&format!("{:>12.2}", s.total_expense))
+        ),
+        format!(
+            "{}{}",
+            format_args!("{:<14}", "Net"),
+            style::bold(&format!("{:>12.2}", s.net))
+        ),
     ];
     lines.join("\n")
 }
 
 pub fn render_categories(rows: &[CategoryBreakdown]) -> String {
-    let mut lines = vec![format!("{:<18}{:>10}{:>9}", "Category", "Amount", "Share")];
+    let mut lines = vec![style::bold(&format!(
+        "{:<18}{:>10}{:>9}",
+        "Category", "Amount", "Share"
+    ))];
     for row in rows {
         lines.push(format!(
             "{:<18}{:>10.2}{:>8.2}%",
@@ -36,7 +67,10 @@ pub fn render_categories(rows: &[CategoryBreakdown]) -> String {
 }
 
 pub fn render_accounts(rows: &[AccountBreakdown]) -> String {
-    let mut lines = vec![format!("{:<14}{:>10}{:>10}", "Account", "Income", "Expense")];
+    let mut lines = vec![style::bold(&format!(
+        "{:<14}{:>10}{:>10}",
+        "Account", "Income", "Expense"
+    ))];
     for row in rows {
         lines.push(format!(
             "{:<14}{:>10.2}{:>10.2}",
@@ -47,7 +81,10 @@ pub fn render_accounts(rows: &[AccountBreakdown]) -> String {
 }
 
 pub fn render_timeline(rows: &[TimelinePoint]) -> String {
-    let mut lines = vec![format!("{:<25}{:>10}{:>10}", "Period", "Income", "Expense")];
+    let mut lines = vec![style::bold(&format!(
+        "{:<25}{:>10}{:>10}",
+        "Period", "Income", "Expense"
+    ))];
     for row in rows {
         lines.push(format!(
             "{:<25}{:>10.2}{:>10.2}",
@@ -58,10 +95,10 @@ pub fn render_timeline(rows: &[TimelinePoint]) -> String {
 }
 
 pub fn render_pending_receipts(receipts: &[Receipt]) -> String {
-    let mut lines = vec![format!(
+    let mut lines = vec![style::bold(&format!(
         "{:<12}{:>8}  {:>5}  {}",
         "Date", "Total", "Items", "Account"
-    )];
+    ))];
     for receipt in receipts {
         lines.push(format!(
             "{:<12}{:>8}  {:>5}  {}",
@@ -75,6 +112,42 @@ pub fn render_pending_receipts(receipts: &[Receipt]) -> String {
 mod tests {
     use super::*;
     use rust_decimal::dec;
+
+    #[test]
+    fn test_render_help_matches_legacy_layout() {
+        let _guard = super::super::style::lock_style();
+        let out = render_help();
+        let expected = "\
+Commands:
+  upload <path|url>                                    import a Monefy CSV, Euroopt PDF/HTML receipt, or receipt URL
+  stats [from <date>] [to <date>]                      overview: summary + category breakdown
+  stats summary [from <date>] [to <date>]              totals
+  stats category [from <date>] [to <date>]             spending by category
+  stats account [from <date>] [to <date>]              income/expense by account
+  stats timeline [day|week] [from <date>] [to <date>]  spending over time
+  receipts                                             show pending receipts (waiting for a matching CSV import)
+  help                                                 show this help
+  exit                                                 quit
+Dates are YYYY-MM-DD.";
+        assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn test_render_summary_colored_when_enabled() {
+        let _guard = super::super::style::lock_style();
+        let s = SummaryResponse {
+            total_income: dec!(1000.0),
+            total_expense: dec!(400.0),
+            net: dec!(600.0),
+        };
+        super::super::style::set_for_test(true);
+        let out = render_summary(&s);
+        super::super::style::set_for_test(false);
+        assert!(out.contains("\x1b[32m     1000.00\x1b[0m"));
+        assert!(out.contains("\x1b[31m      400.00\x1b[0m"));
+        assert!(out.contains("\x1b[1m      600.00\x1b[0m"));
+        assert!(out.contains("Total income"));
+    }
 
     #[test]
     fn test_render_summary() {

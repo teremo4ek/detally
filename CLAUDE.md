@@ -44,7 +44,11 @@ Always run `cargo clippy` and `cargo test` before reporting work as done.
 
 - `cargo run -- cli`: interactive session, no HTTP listener or tracing; loads `.env`, requires `DATABASE_URL` like the server
 - Commands: `upload <path|url>`, `stats [summary|category|account|timeline [day|week]] [from <date>] [to <date>]`, `receipts`, `help`, `exit`/`quit`; EOF exits cleanly
-- `src/cli/session.rs` `run()` takes `&mut dyn BufRead` + `&mut dyn Write` so tests drive sessions from byte scripts
+- All session I/O goes through the `LineIo` trait (`src/cli/line_io.rs`): `PlainLineIo` (byte-oriented, for scripts/pipes/tests) or `EditorLineIo` (rustyline). `src/cli.rs` picks the editor only when both stdin and stdout are TTYs (`should_use_editor`, `IsTerminal`) — rustyline's own pipe fallback skips prompt printing, so the gate is what keeps both test harnesses green
+- TTY mode adds: session history (Up/Down/Ctrl-R, never auth answers), gray ghost hints (gated with the color flag), Tab completion (commands, stats words, file paths after `upload`), hidden password via rpassword, Ctrl-C/Ctrl-D exit cleanly at every prompt including auth sub-prompts (`AuthFlow::Exit`); Ctrl-C at the rpassword prompt hard-kills the process (rpassword re-raises SIGINT with no handler installed)
+- Auth prompts (`Choose: `, `Email: `) read via `read_auth_line` — a helper-free editor in TTY mode, so no completion/history leaks into auth answers; `PlainLineIo` uses the trait default (ordinary line)
+- `PlainLineIo::read_password` = ordinary line read (trait default), so scripted login/register tests stay byte-identical
+- Colors live in `src/cli/style.rs`: `AtomicBool` gate set once at CLI startup (stdout TTY + `NO_COLOR` + `TERM != dumb`); pad cells first (`{:<14}`), then wrap with `style::*` — ANSI bytes would break alignment. Flag-sensitive tests serialize via the shared `style::lock_style()` guard
 
 # Gotchas
 
