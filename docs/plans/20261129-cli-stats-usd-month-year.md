@@ -118,9 +118,9 @@ Grammar and execute share one file, so both land in this task; the tree stays gr
 - [x] verify no schema/migration changes and no `query!` macro drift
 
 ### Task 5: [Final] Update documentation
-- [ ] update CLAUDE.md CLI Mode section: `stats [summary|category|account|timeline [day|week|month|year]] [native] [from <date>] [to <date>]`, USD default + `native`, timeline month default; add a Gotcha if the NULL-exclusion/caption behavior warrants one
-- [ ] update README.md: timeline endpoint row "Daily or weekly" → day/week/month/year (~line 46), `group_by` parameter docs + unknown value → 400 (~line 48), CLI Mode table row `stats timeline [day\|week]` → `[day\|week\|month\|year]` + USD-default note (~line 168)
-- [ ] move this plan to `docs/plans/completed/`
+- [x] update CLAUDE.md CLI Mode section: `stats [summary|category|account|timeline [day|week|month|year]] [native] [from <date>] [to <date>]`, USD default + `native`, timeline month default; add a Gotcha if the NULL-exclusion/caption behavior warrants one
+- [x] update README.md: timeline endpoint row "Daily or weekly" → day/week/month/year (~line 46), `group_by` parameter docs + unknown value → 400 (~line 48), CLI Mode table row `stats timeline [day\|week]` → `[day\|week\|month\|year]` + USD-default note (~line 168)
+- [x] move this plan to `docs/plans/completed/` (deferred to orchestrator: move-plan.sh runs after review phases)
 
 ## Post-Completion
 *Items requiring manual intervention or external systems — informational only*

@@ -43,9 +43,9 @@ Built with Rust to practice async programming, web frameworks, and modern Rust p
 | `GET`  | `/api/analytics/summary`     | Total income, expenses, and net            |
 | `GET`  | `/api/analytics/by-category` | Breakdown by expense category              |
 | `GET`  | `/api/analytics/by-account`  | Breakdown by account (Cash / Payment card) |
-| `GET`  | `/api/analytics/timeline`    | Daily or weekly timeline                   |
+| `GET`  | `/api/analytics/timeline`    | Daily, weekly, monthly, or yearly timeline |
 
-Query parameters for analytics: `from`, `to` (dates in `YYYY-MM-DD` format), `group_by` (`day` or `week` for timeline).
+Query parameters for analytics: `from`, `to` (dates in `YYYY-MM-DD` format), `group_by` (`day`, `week`, `month`, or `year` for timeline; defaults to `day`, unknown values return 400).
 
 Query parameters for expenses list: `from`, `to`, `category`, `account`, `page`, `per_page`.
 
@@ -160,15 +160,16 @@ An interactive console session with the same data pipeline, no web server requir
 cargo run -- cli
 ```
 
-| Command                              | Description                                               |
-| ------------------------------------ | --------------------------------------------------------- |
-| `upload <path>`                      | Import a Monefy CSV or Euroopt receipt PDF                |
-| `stats`                              | Overview: summary + category breakdown                    |
-| `stats summary / category / account` | Single view                                               |
-| `stats timeline [day\|week]`         | Spending over time                                        |
-| `receipts`                           | Show pending receipts (waiting for a matching CSV import) |
-| `from <date>` / `to <date>`          | Optional date filters (YYYY-MM-DD)                        |
-| `help` / `exit`                      | Usage / quit                                              |
+| Command                                   | Description                                               |
+| ----------------------------------------- | --------------------------------------------------------- |
+| `upload <path>`                           | Import a Monefy CSV or Euroopt receipt PDF                |
+| `stats`                                   | Overview: summary + category breakdown                    |
+| `stats summary / category / account`      | Single view                                               |
+| `stats timeline [day\|week\|month\|year]` | Spending over time (defaults to month)                    |
+| `native`                                  | Stats modifier: original-currency sums (default is USD)   |
+| `receipts`                                | Show pending receipts (waiting for a matching CSV import) |
+| `from <date>` / `to <date>`               | Optional date filters (YYYY-MM-DD)                        |
+| `help` / `exit`                           | Usage / quit                                              |
 
 Data persists in the SQLite database across runs: the CLI loads `.env` and requires `DATABASE_URL` exactly like the server; no HTTP listener is started.
 
@@ -209,8 +210,8 @@ tests/
 
 ## Testing
 
-- **122 unit tests** — CSV and receipt parsing, receipt matching, analytics calculations, JWT generation/validation, password hashing, CLI commands/session
-- **39 integration tests** — 28 web flows via `tower::ServiceExt::oneshot`, 11 CLI flows by spawning the real binary (including data persistence across runs)
+- **174 unit tests** — CSV and receipt parsing, receipt matching, analytics calculations, JWT generation/validation, password hashing, CLI commands/session
+- **55 integration tests** — 40 web flows via `tower::ServiceExt::oneshot`, 15 CLI flows by spawning the real binary (including data persistence across runs)
 
 ```sh
 cargo test              # run all tests
