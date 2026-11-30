@@ -127,8 +127,8 @@ pub fn timeline(expenses: &[Expense], group_by: GroupBy, kind: AmountKind) -> Ve
         let period = match group_by {
             GroupBy::Day => e.date.to_string(),
             GroupBy::Week => week_key(e.date),
-            GroupBy::Month => format!("{}-{:02}", e.date.year(), e.date.month()),
-            GroupBy::Year => e.date.year().to_string(),
+            GroupBy::Month => format!("{:04}-{:02}", e.date.year(), e.date.month()),
+            GroupBy::Year => format!("{:04}", e.date.year()),
         };
 
         let entry = points.entry(period).or_default();
@@ -290,7 +290,9 @@ mod tests {
         let mut converted_transport =
             make_expense("4/23/2026", "Transport", Account::Cash, dec!(20.0), TransactionKind::Expense);
         converted_transport.amount_usd = Some(dec!(5));
-        let expenses = [converted_food, unconverted_food, converted_transport];
+        let solo_unconverted =
+            make_expense("4/24/2026", "Food", Account::Cash, dec!(40.0), TransactionKind::Expense);
+        let expenses = [converted_food, unconverted_food, converted_transport, solo_unconverted];
 
         let totals = summary(&expenses, AmountKind::Usd);
         assert_eq!(totals.total_expense, dec!(15));
@@ -352,5 +354,40 @@ mod tests {
         assert_eq!(years.len(), 1);
         assert_eq!(years[0].period, "2026");
         assert_eq!(years[0].expense, dec!(60));
+    }
+
+    #[test]
+    fn test_timeline_week_keys() {
+        let expenses = vec![
+            make_expense("4/22/2026", "Food", Account::Cash, dec!(30.0), TransactionKind::Expense),
+            make_expense("4/30/2026", "Food", Account::Cash, dec!(20.0), TransactionKind::Expense),
+            make_expense("5/1/2026", "Food", Account::Cash, dec!(10.0), TransactionKind::Expense),
+        ];
+        let result = timeline(&expenses, GroupBy::Week, AmountKind::Native);
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0].period, "2026-04-20 - 2026-04-26");
+        assert_eq!(result[0].expense, dec!(30));
+        assert_eq!(result[1].period, "2026-04-27 - 2026-05-03");
+        assert_eq!(result[1].expense, dec!(30));
+    }
+
+    #[test]
+    fn test_timeline_pads_short_years_for_sort() {
+        let mut year999 = make_expense("4/22/2026", "Food", Account::Cash, dec!(30.0), TransactionKind::Expense);
+        year999.date = NaiveDate::from_ymd_opt(999, 4, 22).unwrap();
+        let mut year1000 =
+            make_expense("4/22/2026", "Food", Account::Cash, dec!(10.0), TransactionKind::Expense);
+        year1000.date = NaiveDate::from_ymd_opt(1000, 4, 22).unwrap();
+
+        let expenses = [year999, year1000];
+
+        let years = timeline(&expenses, GroupBy::Year, AmountKind::Native);
+        assert_eq!(years.len(), 2);
+        assert_eq!(years[0].period, "0999");
+        assert_eq!(years[1].period, "1000");
+
+        let months = timeline(&expenses, GroupBy::Month, AmountKind::Native);
+        assert_eq!(months[0].period, "0999-04");
+        assert_eq!(months[1].period, "1000-04");
     }
 }

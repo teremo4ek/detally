@@ -123,7 +123,8 @@ async fn test_by_category() {
     .unwrap();
     assert!(body.is_array());
     assert!(!body.as_array().unwrap().is_empty());
-    assert!(body[0]["amount"].is_string());
+    assert_eq!(body[0]["category"].as_str().unwrap(), "Food");
+    assert_eq!(body[0]["amount"].as_str().unwrap(), "308.63");
     assert!(body[0]["percentage"].is_string());
 }
 
@@ -152,6 +153,12 @@ async fn test_by_account() {
     )
     .unwrap();
     assert!(body.is_array());
+    assert_eq!(body[0]["account"].as_str().unwrap(), "Payment card");
+    assert_eq!(body[0]["income"].as_str().unwrap(), "793");
+    assert_eq!(body[0]["expense"].as_str().unwrap(), "508.60");
+    assert_eq!(body[1]["account"].as_str().unwrap(), "Cash");
+    assert_eq!(body[1]["income"].as_str().unwrap(), "0");
+    assert_eq!(body[1]["expense"].as_str().unwrap(), "50.57");
 }
 
 #[tokio::test]
@@ -224,6 +231,10 @@ async fn test_timeline_group_by_month() {
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(timeline_periods(&body), ["2026-04", "2026-05"]);
+    assert_eq!(body[0]["income"].as_str().unwrap(), "510");
+    assert_eq!(body[0]["expense"].as_str().unwrap(), "383.10");
+    assert_eq!(body[1]["income"].as_str().unwrap(), "283");
+    assert_eq!(body[1]["expense"].as_str().unwrap(), "176.07");
 }
 
 #[tokio::test]

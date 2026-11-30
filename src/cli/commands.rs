@@ -346,7 +346,7 @@ date,account,category,amount,currency,converted amount,currency,description
 5/1/2026,Cash,Food,-25,EUR,-25,EUR,
 ";
 
-    async fn import_converted(state: &AppState, user_id: Uuid, csv: &str) {
+    async fn import_unconverted(state: &AppState, user_id: Uuid, csv: &str) {
         let expenses = expense_service::parse_csv(csv, user_id).unwrap();
         let dates: BTreeSet<NaiveDate> = expenses.iter().map(|e| e.date).collect();
         for date in dates {
@@ -355,6 +355,10 @@ date,account,category,amount,currency,converted amount,currency,description
         expense_service::import_csv(state, user_id, csv)
             .await
             .unwrap();
+    }
+
+    async fn import_converted(state: &AppState, user_id: Uuid, csv: &str) {
+        import_unconverted(state, user_id, csv).await;
         usd_conversion::convert_to_usd(state, user_id)
             .await
             .unwrap();
@@ -724,6 +728,7 @@ date,account,category,amount,currency,converted amount,currency,description
                 assert!(text.contains("20.00"));
                 assert!(text.contains("Food"));
                 assert!(!text.contains("amounts in USD"));
+                assert!(!text.contains("Mixed currencies"));
             }
             Outcome::Exit => panic!("expected output"),
         }
@@ -776,6 +781,7 @@ date,account,category,amount,currency,converted amount,currency,description
                 assert!(text.contains("80.00"));
                 assert!(text.contains("20.00"));
                 assert!(!text.contains("amounts in USD"));
+                assert!(!text.contains("Mixed currencies"));
                 assert!(!text.contains("40.00"));
             }
             Outcome::Exit => panic!("expected output"),
@@ -795,6 +801,26 @@ date,account,category,amount,currency,converted amount,currency,description
                 ));
                 assert!(text.contains("20.00"));
                 assert!(!text.contains("25.00"));
+            }
+            Outcome::Exit => panic!("expected output"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_execute_stats_does_not_convert() {
+        let (state, user_id) = registered_state().await;
+        import_unconverted(&state, user_id, OVERVIEW_CSV).await;
+
+        let cmd = parse_command("stats").unwrap();
+        match execute(&state, user_id, &cmd).await.unwrap() {
+            Outcome::Output(text) => {
+                assert!(text.starts_with(
+                    "All amounts in USD (3 expenses excluded, no USD amount)\n\n"
+                ));
+                assert!(text.contains("0.00"));
+                assert!(text.contains("Category"));
+                assert!(!text.contains("Food"));
+                assert!(!text.contains("80.00"));
             }
             Outcome::Exit => panic!("expected output"),
         }

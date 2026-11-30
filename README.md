@@ -55,9 +55,9 @@ Amounts are stored and aggregated with `rust_decimal` (exact decimal arithmetic)
 
 ```json
 {
-  "total_income": "793",
-  "total_expense": "559.17",
-  "net": "233.83"
+  "total_income": "280.90",
+  "total_expense": "199.47",
+  "net": "81.43"
 }
 ```
 
