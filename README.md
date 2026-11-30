@@ -166,8 +166,9 @@ cargo run -- cli
 | `stats`                                   | Overview: summary + category breakdown                    |
 | `stats summary / category / account`      | Single view                                               |
 | `stats timeline [day\|week\|month\|year]` | Spending over time (defaults to month)                    |
-| `native`                                  | Stats modifier: original-currency sums (default is USD)   |
+| `native`                                  | Stats modifier: original-currency sums; mixed currencies fall back to USD |
 | `receipts`                                | Show pending receipts (waiting for a matching CSV import) |
+| `unconverted`                             | Show expenses still missing a USD amount                  |
 | `from <date>` / `to <date>`               | Optional date filters (YYYY-MM-DD)                        |
 | `help` / `exit`                           | Usage / quit                                              |
 
@@ -210,7 +211,7 @@ tests/
 
 ## Testing
 
-- **177 unit tests** — CSV and receipt parsing, receipt matching, analytics calculations, JWT generation/validation, password hashing, CLI commands/session
+- **188 unit tests** — CSV and receipt parsing, receipt matching, analytics calculations, JWT generation/validation, password hashing, CLI commands/session
 - **55 integration tests** — 40 web flows via `tower::ServiceExt::oneshot`, 15 CLI flows by spawning the real binary (including data persistence across runs)
 
 ```sh
