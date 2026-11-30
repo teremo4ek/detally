@@ -317,7 +317,7 @@ async fn cli_stats_usd_default_with_excluded_caption() {
     let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
     assert_eq!(code, Some(0));
     assert!(stdout.contains("Converted 40 expenses to USD"));
-    assert!(stdout.contains("All amounts in USD (1 expenses excluded, no USD amount)"));
+    assert!(stdout.contains("All amounts in USD (1 expense excluded, no USD amount)"));
     assert!(stdout.contains("280.90"));
     assert!(stdout.contains("199.47"));
     assert!(stdout.contains("81.43"));
@@ -354,7 +354,7 @@ async fn cli_stats_timeline_defaults_to_month() {
     );
     let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
     assert_eq!(code, Some(0));
-    assert!(stdout.contains("All amounts in USD (1 expenses excluded, no USD amount)"));
+    assert!(stdout.contains("All amounts in USD (1 expense excluded, no USD amount)"));
     assert!(stdout.contains(&timeline_row("2026-04", dec!(180.65), dec!(135.70))));
     assert!(stdout.contains(&timeline_row("2026-05", dec!(100.25), dec!(63.77))));
     assert!(!stdout.contains("2026-04-22"));
@@ -372,7 +372,7 @@ async fn cli_stats_timeline_year_grouping() {
     );
     let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
     assert_eq!(code, Some(0));
-    assert!(stdout.contains("All amounts in USD (1 expenses excluded, no USD amount)"));
+    assert!(stdout.contains("All amounts in USD (1 expense excluded, no USD amount)"));
     assert!(stdout.contains(&timeline_row("2026", dec!(280.90), dec!(199.47))));
     assert!(!stdout.contains("2026-04"));
     assert!(!stdout.contains(" - 2026"));

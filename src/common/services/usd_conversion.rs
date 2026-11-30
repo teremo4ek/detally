@@ -131,16 +131,23 @@ pub(crate) async fn seed_usd_rate(state: &AppState, date: NaiveDate, rate: Decim
 }
 
 #[cfg(test)]
-pub(crate) async fn seed_usd_rates(state: &AppState, rate: Decimal) {
-    let expenses = crate::common::services::expense_service::parse_csv(
-        include_str!("../../../tests/fixtures/monefy.csv"),
-        Uuid::new_v4(),
-    )
-    .unwrap();
+pub(crate) async fn seed_usd_rates_for(state: &AppState, csv: &str, rate: Decimal) {
+    let expenses =
+        crate::common::services::expense_service::parse_csv(csv, Uuid::new_v4()).unwrap();
     let dates: BTreeSet<NaiveDate> = expenses.iter().map(|e| e.date).collect();
     for date in dates {
         seed_usd_rate(state, date, rate).await;
     }
+}
+
+#[cfg(test)]
+pub(crate) async fn seed_usd_rates(state: &AppState, rate: Decimal) {
+    seed_usd_rates_for(
+        state,
+        include_str!("../../../tests/fixtures/monefy.csv"),
+        rate,
+    )
+    .await;
 }
 
 #[cfg(test)]

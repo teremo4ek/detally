@@ -1,6 +1,9 @@
+use std::collections::BTreeSet;
+
 use crate::common::models::{
-    AccountBreakdown, CategoryBreakdown, Receipt, SummaryResponse, TimelinePoint,
+    AccountBreakdown, CategoryBreakdown, Expense, Receipt, SummaryResponse, TimelinePoint,
 };
+use crate::common::services::analytics_service::AmountKind;
 
 use super::style;
 
@@ -30,6 +33,33 @@ pub fn render_help() -> String {
     lines.push("Dates are YYYY-MM-DD.".into());
     lines.push("Amounts are in USD; add 'native' for original currencies.".into());
     lines.join("\n")
+}
+
+pub fn stats_caption(expenses: &[Expense], kind: AmountKind) -> Option<String> {
+    match kind {
+        AmountKind::Usd => {
+            let excluded = expenses.iter().filter(|e| e.amount_usd.is_none()).count();
+            if excluded > 0 {
+                let noun = if excluded == 1 { "expense" } else { "expenses" };
+                Some(format!(
+                    "All amounts in USD ({excluded} {noun} excluded, no USD amount)"
+                ))
+            } else {
+                Some("All amounts in USD".into())
+            }
+        }
+        AmountKind::Native => {
+            let currencies: BTreeSet<&str> = expenses.iter().map(|e| e.currency.as_str()).collect();
+            if currencies.len() > 1 {
+                let list = currencies.into_iter().collect::<Vec<_>>().join(", ");
+                Some(format!(
+                    "Mixed currencies ({list}): native sums are not comparable"
+                ))
+            } else {
+                None
+            }
+        }
+    }
 }
 
 pub fn render_summary(s: &SummaryResponse) -> String {

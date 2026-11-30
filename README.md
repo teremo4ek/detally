@@ -210,7 +210,7 @@ tests/
 
 ## Testing
 
-- **174 unit tests** — CSV and receipt parsing, receipt matching, analytics calculations, JWT generation/validation, password hashing, CLI commands/session
+- **177 unit tests** — CSV and receipt parsing, receipt matching, analytics calculations, JWT generation/validation, password hashing, CLI commands/session
 - **55 integration tests** — 40 web flows via `tower::ServiceExt::oneshot`, 15 CLI flows by spawning the real binary (including data persistence across runs)
 
 ```sh

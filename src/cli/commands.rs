@@ -1,10 +1,8 @@
-use std::collections::BTreeSet;
-
 use chrono::NaiveDate;
 use uuid::Uuid;
 
 use crate::common::error::{AppError, AppResult};
-use crate::common::models::{Expense, ReceiptStatus};
+use crate::common::models::ReceiptStatus;
 use crate::common::services::analytics_service::{AmountKind, GroupBy};
 use crate::common::services::expense_service::{self, UploadOutcome};
 use crate::common::services::{analytics_service, receipt_service};
@@ -256,7 +254,7 @@ pub async fn execute(state: &AppState, user_id: Uuid, command: &Command) -> AppR
                     &analytics_service::timeline(&expenses, *group_by, *kind),
                 ),
             };
-            let output = match stats_caption(&expenses, *kind) {
+            let output = match views::stats_caption(&expenses, *kind) {
                 Some(caption) => format!("{caption}\n\n{rendered}"),
                 None => rendered,
             };
@@ -271,32 +269,6 @@ pub async fn execute(state: &AppState, user_id: Uuid, command: &Command) -> AppR
         }
         Command::Help => Ok(Outcome::Output(views::render_help())),
         Command::Exit => Ok(Outcome::Exit),
-    }
-}
-
-fn stats_caption(expenses: &[Expense], kind: AmountKind) -> Option<String> {
-    match kind {
-        AmountKind::Usd => {
-            let excluded = expenses.iter().filter(|e| e.amount_usd.is_none()).count();
-            if excluded > 0 {
-                Some(format!(
-                    "All amounts in USD ({excluded} expenses excluded, no USD amount)"
-                ))
-            } else {
-                Some("All amounts in USD".into())
-            }
-        }
-        AmountKind::Native => {
-            let currencies: BTreeSet<&str> = expenses.iter().map(|e| e.currency.as_str()).collect();
-            if currencies.len() > 1 {
-                let list = currencies.into_iter().collect::<Vec<_>>().join(", ");
-                Some(format!(
-                    "Mixed currencies ({list}): native sums are not comparable"
-                ))
-            } else {
-                None
-            }
-        }
     }
 }
 
@@ -347,11 +319,7 @@ date,account,category,amount,currency,converted amount,currency,description
 ";
 
     async fn import_unconverted(state: &AppState, user_id: Uuid, csv: &str) {
-        let expenses = expense_service::parse_csv(csv, user_id).unwrap();
-        let dates: BTreeSet<NaiveDate> = expenses.iter().map(|e| e.date).collect();
-        for date in dates {
-            usd_conversion::seed_usd_rate(state, date, dec!(2.5)).await;
-        }
+        usd_conversion::seed_usd_rates_for(state, csv, dec!(2.5)).await;
         expense_service::import_csv(state, user_id, csv)
             .await
             .unwrap();
@@ -797,7 +765,7 @@ date,account,category,amount,currency,converted amount,currency,description
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.starts_with(
-                    "All amounts in USD (1 expenses excluded, no USD amount)\n\n"
+                    "All amounts in USD (1 expense excluded, no USD amount)\n\n"
                 ));
                 assert!(text.contains("20.00"));
                 assert!(!text.contains("25.00"));
