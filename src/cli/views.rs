@@ -16,6 +16,7 @@ pub fn render_help() -> String {
         ("stats account [from <date>] [to <date>]", "income/expense by account"),
         ("stats timeline [day|week|month|year] [from <date>] [to <date>]", "spending over time"),
         ("receipts", "show pending receipts (waiting for a matching CSV import)"),
+        ("unconverted", "show expenses still missing a USD amount"),
         ("help", "show this help"),
         ("exit", "quit"),
     ];
@@ -123,8 +124,28 @@ pub fn render_timeline(rows: &[TimelinePoint], currency: &str) -> String {
     lines.join("\n")
 }
 
-pub fn render_pending_receipts(receipts: &[Receipt]) -> String {
+pub fn render_unconverted(expenses: &[Expense]) -> String {
     let mut lines = vec![style::bold(&format!(
+        "{:<12}{:<14}{:<18}{:>14}  {}",
+        "Date", "Account", "Category", "Amount", "Description"
+    ))];
+    for e in expenses {
+        // NaiveDate and Account Display impls ignore format width (no f.pad);
+        // pre-formatting to String lets the built-in str Display apply padding
+        lines.push(format!(
+            "{:<12}{:<14}{:<18}{:>10.2} {}  {}",
+            e.date.to_string(),
+            e.account.to_string(),
+            e.category,
+            e.amount,
+            e.currency,
+            e.description
+        ));
+    }
+    lines.join("\n")
+}
+
+pub fn render_pending_receipts(receipts: &[Receipt]) -> String {    let mut lines = vec![style::bold(&format!(
         "{:<12}{:>8}  {:>5}  {}",
         "Date", "Total", "Items", "Account"
     ))];
@@ -222,6 +243,28 @@ mod tests {
     }
 
     #[test]
+    fn test_render_unconverted() {
+        let expenses = vec![Expense {
+            id: uuid::Uuid::new_v4(),
+            user_id: uuid::Uuid::new_v4(),
+            date: NaiveDate::from_ymd_opt(2026, 5, 1).unwrap(),
+            account: Account::PaymentCard,
+            category: "House".into(),
+            amount: dec!(8.4),
+            kind: TransactionKind::Expense,
+            currency: "EUR".into(),
+            amount_usd: None,
+            description: "Online order".into(),
+        }];
+        let out = render_unconverted(&expenses);
+        assert_eq!(
+            out,
+            "Date        Account       Category                  Amount  Description\n\
+             2026-05-01  Payment card  House                   8.40 EUR  Online order"
+        );
+    }
+
+    #[test]
     fn test_render_help_matches_legacy_layout() {
         let _guard = super::super::style::lock_style();
         let out = render_help();
@@ -234,6 +277,7 @@ Commands:
   stats account [from <date>] [to <date>]                         income/expense by account
   stats timeline [day|week|month|year] [from <date>] [to <date>]  spending over time
   receipts                                                        show pending receipts (waiting for a matching CSV import)
+  unconverted                                                     show expenses still missing a USD amount
   help                                                            show this help
   exit                                                            quit
 Dates are YYYY-MM-DD.

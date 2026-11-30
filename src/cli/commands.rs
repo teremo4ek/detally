@@ -22,6 +22,7 @@ pub enum Command {
         to: Option<NaiveDate>,
     },
     Receipts,
+    Unconverted,
     Help,
     Exit,
 }
@@ -62,6 +63,7 @@ pub fn parse_command(line: &str) -> AppResult<Command> {
         }
         "stats" => parse_stats(rest),
         "receipts" => Ok(Command::Receipts),
+        "unconverted" => Ok(Command::Unconverted),
         "help" => Ok(Command::Help),
         "exit" | "quit" => Ok(Command::Exit),
         other => Err(AppError::BadRequest(format!(
@@ -281,6 +283,13 @@ pub async fn execute(state: &AppState, user_id: Uuid, command: &Command) -> AppR
                 return Ok(Outcome::Output("No pending receipts.".into()));
             }
             Ok(Outcome::Output(views::render_pending_receipts(&receipts)))
+        }
+        Command::Unconverted => {
+            let expenses = expense_service::list_unconverted(state, user_id).await?;
+            if expenses.is_empty() {
+                return Ok(Outcome::Output("No unconverted expenses.".into()));
+            }
+            Ok(Outcome::Output(views::render_unconverted(&expenses)))
         }
         Command::Help => Ok(Outcome::Output(views::render_help())),
         Command::Exit => Ok(Outcome::Exit),
@@ -619,6 +628,53 @@ date,account,category,amount,currency,converted amount,currency,description
             parse_command("receipts").unwrap(),
             Command::Receipts
         ));
+    }
+
+    #[test]
+    fn test_parse_unconverted() {
+        assert!(matches!(
+            parse_command("unconverted").unwrap(),
+            Command::Unconverted
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_execute_unconverted_empty() {
+        let (state, user_id) = registered_state().await;
+        match execute(&state, user_id, &Command::Unconverted).await.unwrap() {
+            Outcome::Output(text) => assert_eq!(text, "No unconverted expenses."),
+            Outcome::Exit => panic!("expected output"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_execute_unconverted_converted_rows_not_listed() {
+        let (state, user_id) = registered_state().await;
+        import_converted(&state, user_id, OVERVIEW_CSV).await;
+
+        match execute(&state, user_id, &Command::Unconverted).await.unwrap() {
+            Outcome::Output(text) => assert_eq!(text, "No unconverted expenses."),
+            Outcome::Exit => panic!("expected output"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_execute_unconverted_lists_rows() {
+        let (state, user_id) = registered_state().await;
+        import_unconverted(&state, user_id, MIXED_CSV).await;
+
+        match execute(&state, user_id, &Command::Unconverted).await.unwrap() {
+            Outcome::Output(text) => {
+                assert!(text.contains("Date"));
+                assert!(text.contains("Amount"));
+                assert!(text.contains("2026-04-22"));
+                assert!(text.contains("50.00 BYN"));
+                assert!(text.contains("2026-05-01"));
+                assert!(text.contains("25.00 EUR"));
+                assert!(text.contains("Cash"));
+            }
+            Outcome::Exit => panic!("expected output"),
+        }
     }
 
     #[test]

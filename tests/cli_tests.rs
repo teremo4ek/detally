@@ -386,3 +386,30 @@ async fn cli_stats_timeline_year_grouping() {
     assert!(!stdout.contains(" - 2026"));
     cleanup_db(&db_path);
 }
+
+#[tokio::test]
+async fn cli_unconverted_lists_excluded_rows() {
+    let (db_url, db_path) = temp_db_url();
+    seed_fixture_rates(&db_url).await;
+    let script = format!(
+        "2\nuser@example.com\npassword123\nupload {}\nunconverted\nstats\nexit\n",
+        fixture_path()
+    );
+    let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("Converted 40 expenses to USD"));
+    assert!(stdout.contains("2026-05-01"));
+    assert!(stdout.contains("8.40 EUR"));
+    assert!(stdout.contains("Online order"));
+    assert!(stdout.contains("(1 expense excluded, no USD amount)"));
+    assert!(!stdout.contains("No unconverted expenses."));
+    cleanup_db(&db_path);
+}
+
+#[tokio::test]
+async fn cli_unconverted_empty_for_fresh_user() {
+    let script = "2\nuser@example.com\npassword123\nunconverted\nexit\n";
+    let (stdout, _stderr, code) = run_cli(&["cli"], script);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("No unconverted expenses."));
+}
