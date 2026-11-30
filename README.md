@@ -212,7 +212,7 @@ tests/
 ## Testing
 
 - **188 unit tests** — CSV and receipt parsing, receipt matching, analytics calculations, JWT generation/validation, password hashing, CLI commands/session
-- **55 integration tests** — 40 web flows via `tower::ServiceExt::oneshot`, 15 CLI flows by spawning the real binary (including data persistence across runs)
+- **57 integration tests** — 40 web flows via `tower::ServiceExt::oneshot`, 17 CLI flows by spawning the real binary (including data persistence across runs)
 
 ```sh
 cargo test              # run all tests
