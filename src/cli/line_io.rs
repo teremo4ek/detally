@@ -52,7 +52,15 @@ impl LineIo for PlainLineIo<'_> {
     }
 }
 
-const COMMANDS: &[&str] = &["upload", "stats", "receipts", "help", "exit", "quit"];
+const COMMANDS: &[&str] = &[
+    "upload",
+    "stats",
+    "receipts",
+    "unconverted",
+    "help",
+    "exit",
+    "quit",
+];
 const STATS_WORDS: &[&str] = &[
     "summary",
     "category",
@@ -219,6 +227,14 @@ mod tests {
     }
 
     #[test]
+    fn test_complete_un_prefix_matches_unconverted() {
+        let files = FilenameCompleter::new();
+        let (start, pairs) = complete_line("un", 2, &files);
+        assert_eq!(start, 0);
+        assert_eq!(pairs_text(&pairs), vec!["unconverted"]);
+    }
+
+    #[test]
     fn test_complete_stats_words() {
         let files = FilenameCompleter::new();
         let (_, pairs) = complete_line("stats ", 6, &files);
@@ -289,6 +305,8 @@ mod tests {
         assert_eq!(hint_line("e", 1), Some("xit".to_string()));
         assert_eq!(hint_line("rec", 3), Some("eipts".to_string()));
         assert_eq!(hint_line("s", 1), Some("tats".to_string()));
+        assert_eq!(hint_line("unc", 3), Some("onverted".to_string()));
+        assert_eq!(hint_line("u", 1), Some("pload".to_string()));
     }
 
     #[test]

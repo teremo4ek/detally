@@ -80,7 +80,7 @@ fn receipt_match_fixture_path() -> String {
 }
 
 fn timeline_row(period: &str, income: Decimal, expense: Decimal) -> String {
-    format!("{period:<25}{income:>10.2}{expense:>10.2}")
+    format!("{period:<25}{income:>10.2} USD{expense:>10.2} USD")
 }
 
 async fn seed_rate_for(db_url: &str, date: chrono::NaiveDate) {
@@ -317,10 +317,11 @@ async fn cli_stats_usd_default_with_excluded_caption() {
     let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
     assert_eq!(code, Some(0));
     assert!(stdout.contains("Converted 40 expenses to USD"));
-    assert!(stdout.contains("All amounts in USD (1 expense excluded, no USD amount)"));
-    assert!(stdout.contains("280.90"));
-    assert!(stdout.contains("199.47"));
-    assert!(stdout.contains("81.43"));
+    assert!(stdout.contains("(1 expense excluded, no USD amount)"));
+    assert!(!stdout.contains("All amounts in USD"));
+    assert!(stdout.contains("280.90 USD"));
+    assert!(stdout.contains("199.47 USD"));
+    assert!(stdout.contains("81.43 USD"));
     assert!(!stdout.contains("793.00"));
     assert!(!stdout.contains("559.17"));
     cleanup_db(&db_path);
@@ -336,11 +337,16 @@ async fn cli_stats_native_mixed_currencies() {
     );
     let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
     assert_eq!(code, Some(0));
-    assert!(stdout.contains("Mixed currencies (BYN, EUR, USD): native sums are not comparable"));
-    assert!(stdout.contains("793.00"));
-    assert!(stdout.contains("559.17"));
-    assert!(stdout.contains("233.83"));
-    assert!(!stdout.contains("amounts in USD"));
+    assert!(stdout.contains(
+        "Mixed currencies (BYN, EUR, USD): showing USD conversion (1 expense excluded, no USD amount)"
+    ));
+    assert!(stdout.contains("280.90 USD"));
+    assert!(stdout.contains("199.47 USD"));
+    assert!(stdout.contains("81.43 USD"));
+    assert!(!stdout.contains("not comparable"));
+    assert!(!stdout.contains("793.00"));
+    assert!(!stdout.contains("559.17"));
+    assert!(!stdout.contains("233.83"));
     cleanup_db(&db_path);
 }
 
@@ -354,7 +360,8 @@ async fn cli_stats_timeline_defaults_to_month() {
     );
     let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
     assert_eq!(code, Some(0));
-    assert!(stdout.contains("All amounts in USD (1 expense excluded, no USD amount)"));
+    assert!(stdout.contains("(1 expense excluded, no USD amount)"));
+    assert!(!stdout.contains("All amounts in USD"));
     assert!(stdout.contains(&timeline_row("2026-04", dec!(180.65), dec!(135.70))));
     assert!(stdout.contains(&timeline_row("2026-05", dec!(100.25), dec!(63.77))));
     assert!(!stdout.contains("2026-04-22"));
@@ -372,9 +379,37 @@ async fn cli_stats_timeline_year_grouping() {
     );
     let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
     assert_eq!(code, Some(0));
-    assert!(stdout.contains("All amounts in USD (1 expense excluded, no USD amount)"));
+    assert!(stdout.contains("(1 expense excluded, no USD amount)"));
+    assert!(!stdout.contains("All amounts in USD"));
     assert!(stdout.contains(&timeline_row("2026", dec!(280.90), dec!(199.47))));
     assert!(!stdout.contains("2026-04"));
     assert!(!stdout.contains(" - 2026"));
     cleanup_db(&db_path);
+}
+
+#[tokio::test]
+async fn cli_unconverted_lists_excluded_rows() {
+    let (db_url, db_path) = temp_db_url();
+    seed_fixture_rates(&db_url).await;
+    let script = format!(
+        "2\nuser@example.com\npassword123\nupload {}\nunconverted\nstats\nexit\n",
+        fixture_path()
+    );
+    let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("Converted 40 expenses to USD"));
+    assert!(stdout.contains("2026-05-01"));
+    assert!(stdout.contains("8.40 EUR"));
+    assert!(stdout.contains("Online order"));
+    assert!(stdout.contains("(1 expense excluded, no USD amount)"));
+    assert!(!stdout.contains("No unconverted expenses."));
+    cleanup_db(&db_path);
+}
+
+#[tokio::test]
+async fn cli_unconverted_empty_for_fresh_user() {
+    let script = "2\nuser@example.com\npassword123\nunconverted\nexit\n";
+    let (stdout, _stderr, code) = run_cli(&["cli"], script);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("No unconverted expenses."));
 }

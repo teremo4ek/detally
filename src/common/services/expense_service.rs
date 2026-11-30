@@ -518,6 +518,18 @@ pub async fn update_expense(
     get_expense(state, user_id, expense_id).await
 }
 
+pub async fn list_unconverted(state: &AppState, user_id: Uuid) -> AppResult<Vec<Expense>> {
+    let rows: Vec<ExpenseRow> = sqlx::query_as(&format!(
+        "SELECT {EXPENSE_COLUMNS} FROM expenses
+         WHERE user_id = ? AND amount_usd IS NULL
+         ORDER BY date, rowid"
+    ))
+    .bind(user_id.to_string())
+    .fetch_all(&state.pool)
+    .await?;
+    rows.into_iter().map(ExpenseRow::into_expense).collect()
+}
+
 pub async fn get_user_expenses(
     state: &AppState,
     user_id: Uuid,
