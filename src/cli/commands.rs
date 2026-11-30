@@ -235,26 +235,41 @@ pub async fn execute(state: &AppState, user_id: Uuid, command: &Command) -> AppR
                     "No expenses found for the selected period.".into(),
                 ));
             }
+            let currencies: std::collections::BTreeSet<&str> =
+                expenses.iter().map(|e| e.currency.as_str()).collect();
+            let mixed_native = *kind == AmountKind::Native && currencies.len() > 1;
+            let kind = if mixed_native { AmountKind::Usd } else { *kind };
+            let currency = match kind {
+                AmountKind::Usd => "USD",
+                AmountKind::Native => currencies.first().copied().unwrap_or("USD"),
+            };
             let rendered = match view {
                 None => format!(
                     "{}\n\n{}",
-                    views::render_summary(&analytics_service::summary(&expenses, *kind)),
-                    views::render_categories(&analytics_service::by_category(&expenses, *kind))
+                    views::render_summary(&analytics_service::summary(&expenses, kind), currency),
+                    views::render_categories(
+                        &analytics_service::by_category(&expenses, kind),
+                        currency,
+                    )
                 ),
-                Some(StatsView::Summary) => {
-                    views::render_summary(&analytics_service::summary(&expenses, *kind))
-                }
-                Some(StatsView::Category) => {
-                    views::render_categories(&analytics_service::by_category(&expenses, *kind))
-                }
-                Some(StatsView::Account) => {
-                    views::render_accounts(&analytics_service::by_account(&expenses, *kind))
-                }
+                Some(StatsView::Summary) => views::render_summary(
+                    &analytics_service::summary(&expenses, kind),
+                    currency,
+                ),
+                Some(StatsView::Category) => views::render_categories(
+                    &analytics_service::by_category(&expenses, kind),
+                    currency,
+                ),
+                Some(StatsView::Account) => views::render_accounts(
+                    &analytics_service::by_account(&expenses, kind),
+                    currency,
+                ),
                 Some(StatsView::Timeline { group_by }) => views::render_timeline(
-                    &analytics_service::timeline(&expenses, *group_by, *kind),
+                    &analytics_service::timeline(&expenses, *group_by, kind),
+                    currency,
                 ),
             };
-            let output = match views::stats_caption(&expenses, *kind) {
+            let output = match views::stats_caption(&expenses, kind, mixed_native) {
                 Some(caption) => format!("{caption}\n\n{rendered}"),
                 None => rendered,
             };
@@ -691,9 +706,9 @@ date,account,category,amount,currency,converted amount,currency,description
         let cmd = parse_command("stats native").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
-                assert!(text.contains("100.00"));
-                assert!(text.contains("80.00"));
-                assert!(text.contains("20.00"));
+                assert!(text.contains("100.00 BYN"));
+                assert!(text.contains("80.00 BYN"));
+                assert!(text.contains("20.00 BYN"));
                 assert!(text.contains("Food"));
                 assert!(!text.contains("amounts in USD"));
                 assert!(!text.contains("Mixed currencies"));
@@ -712,7 +727,7 @@ date,account,category,amount,currency,converted amount,currency,description
         let cmd = parse_command("stats native from 2026-05-01 to 2026-05-31").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
-                assert!(text.contains("30.00"));
+                assert!(text.contains("30.00 BYN"));
                 assert!(!text.contains("50.00"));
             }
             Outcome::Exit => panic!("expected output"),
@@ -727,11 +742,12 @@ date,account,category,amount,currency,converted amount,currency,description
         let cmd = parse_command("stats").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
-                assert!(text.starts_with("All amounts in USD\n\n"));
-                assert!(text.contains("40.00"));
-                assert!(text.contains("32.00"));
-                assert!(text.contains("8.00"));
+                assert!(text.starts_with("Total income"));
+                assert!(text.contains("40.00 USD"));
+                assert!(text.contains("32.00 USD"));
+                assert!(text.contains("8.00 USD"));
                 assert!(text.contains("Food"));
+                assert!(!text.contains("excluded"));
             }
             Outcome::Exit => panic!("expected output"),
         }
@@ -745,9 +761,9 @@ date,account,category,amount,currency,converted amount,currency,description
         let cmd = parse_command("stats native").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
-                assert!(text.contains("100.00"));
-                assert!(text.contains("80.00"));
-                assert!(text.contains("20.00"));
+                assert!(text.contains("100.00 BYN"));
+                assert!(text.contains("80.00 BYN"));
+                assert!(text.contains("20.00 BYN"));
                 assert!(!text.contains("amounts in USD"));
                 assert!(!text.contains("Mixed currencies"));
                 assert!(!text.contains("40.00"));
@@ -764,10 +780,8 @@ date,account,category,amount,currency,converted amount,currency,description
         let cmd = parse_command("stats").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
-                assert!(text.starts_with(
-                    "All amounts in USD (1 expense excluded, no USD amount)\n\n"
-                ));
-                assert!(text.contains("20.00"));
+                assert!(text.starts_with("(1 expense excluded, no USD amount)\n\n"));
+                assert!(text.contains("20.00 USD"));
                 assert!(!text.contains("25.00"));
             }
             Outcome::Exit => panic!("expected output"),
@@ -783,9 +797,9 @@ date,account,category,amount,currency,converted amount,currency,description
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.starts_with(
-                    "All amounts in USD (3 expenses excluded, no USD amount)\n\n"
+                    "(3 expenses excluded, no USD amount)\n\n"
                 ));
-                assert!(text.contains("0.00"));
+                assert!(text.contains("0.00 USD"));
                 assert!(text.contains("Category"));
                 assert!(!text.contains("Food"));
                 assert!(!text.contains("80.00"));
@@ -795,17 +809,19 @@ date,account,category,amount,currency,converted amount,currency,description
     }
 
     #[tokio::test]
-    async fn test_execute_stats_native_mixed_currency_warning() {
+    async fn test_execute_stats_native_mixed_currency_falls_back_to_usd() {
         let (state, user_id) = registered_state().await;
         import_converted(&state, user_id, MIXED_CSV).await;
 
         let cmd = parse_command("stats native").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
-                assert!(
-                    text.starts_with("Mixed currencies (BYN, EUR): native sums are not comparable\n\n")
-                );
-                assert!(text.contains("75.00"));
+                assert!(text.starts_with(
+                    "Mixed currencies (BYN, EUR): showing USD conversion (1 expense excluded, no USD amount)\n\n"
+                ));
+                assert!(text.contains("20.00 USD"));
+                assert!(!text.contains("not comparable"));
+                assert!(!text.contains("75.00"));
             }
             Outcome::Exit => panic!("expected output"),
         }
@@ -819,12 +835,12 @@ date,account,category,amount,currency,converted amount,currency,description
         let cmd = parse_command("stats timeline").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
-                assert!(text.contains("All amounts in USD"));
+                assert!(text.starts_with("Period"));
                 assert!(text.contains("2026-04"));
                 assert!(text.contains("2026-05"));
                 assert!(!text.contains("2026-04-22"));
-                assert!(text.contains("20.00"));
-                assert!(text.contains("12.00"));
+                assert!(text.contains("20.00 USD"));
+                assert!(text.contains("12.00 USD"));
             }
             Outcome::Exit => panic!("expected output"),
         }
