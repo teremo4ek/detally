@@ -7,16 +7,49 @@ use crate::common::models::dto::{
     AccountBreakdown, CategoryBreakdown, SummaryResponse, TimelinePoint,
 };
 
-pub fn summary(expenses: &[Expense]) -> SummaryResponse {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmountKind {
+    Native,
+    Usd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupBy {
+    Day,
+    Week,
+    Month,
+    Year,
+}
+
+impl GroupBy {
+    pub fn parse(value: &str) -> Option<GroupBy> {
+        match value {
+            "day" => Some(GroupBy::Day),
+            "week" => Some(GroupBy::Week),
+            "month" => Some(GroupBy::Month),
+            "year" => Some(GroupBy::Year),
+            _ => None,
+        }
+    }
+}
+
+fn amount_of(e: &Expense, kind: AmountKind) -> Option<Decimal> {
+    match kind {
+        AmountKind::Native => Some(e.amount),
+        AmountKind::Usd => e.amount_usd,
+    }
+}
+
+pub fn summary(expenses: &[Expense], kind: AmountKind) -> SummaryResponse {
     let total_income: Decimal = expenses
         .iter()
         .filter(|e| e.kind == TransactionKind::Income)
-        .map(|e| e.amount)
+        .filter_map(|e| amount_of(e, kind))
         .sum();
     let total_expense: Decimal = expenses
         .iter()
         .filter(|e| e.kind == TransactionKind::Expense)
-        .map(|e| e.amount)
+        .filter_map(|e| amount_of(e, kind))
         .sum();
 
     SummaryResponse {
@@ -26,35 +59,15 @@ pub fn summary(expenses: &[Expense]) -> SummaryResponse {
     }
 }
 
-pub fn summary_usd(expenses: &[Expense]) -> SummaryResponse {
-    let total_income: Decimal = expenses
-        .iter()
-        .filter(|e| e.kind == TransactionKind::Income)
-        .filter_map(|e| e.amount_usd)
-        .sum();
-    let total_expense: Decimal = expenses
-        .iter()
-        .filter(|e| e.kind == TransactionKind::Expense)
-        .filter_map(|e| e.amount_usd)
-        .sum();
-
-    SummaryResponse {
-        total_income,
-        total_expense,
-        net: total_income - total_expense,
-    }
-}
-
-pub fn by_category(expenses: &[Expense]) -> Vec<CategoryBreakdown> {
-    let total: Decimal = expenses
-        .iter()
-        .filter(|e| e.kind == TransactionKind::Expense)
-        .map(|e| e.amount)
-        .sum();
-
+pub fn by_category(expenses: &[Expense], kind: AmountKind) -> Vec<CategoryBreakdown> {
     let mut by_cat: HashMap<String, Decimal> = HashMap::new();
+    let mut total = Decimal::ZERO;
     for e in expenses.iter().filter(|e| e.kind == TransactionKind::Expense) {
-        *by_cat.entry(e.category.clone()).or_default() += e.amount;
+        let Some(amount) = amount_of(e, kind) else {
+            continue;
+        };
+        *by_cat.entry(e.category.clone()).or_default() += amount;
+        total += amount;
     }
 
     let mut result: Vec<CategoryBreakdown> = by_cat
@@ -77,10 +90,13 @@ pub fn by_category(expenses: &[Expense]) -> Vec<CategoryBreakdown> {
     result
 }
 
-pub fn by_account(expenses: &[Expense]) -> Vec<AccountBreakdown> {
+pub fn by_account(expenses: &[Expense], kind: AmountKind) -> Vec<AccountBreakdown> {
     let mut by_acc: HashMap<String, AccountBreakdown> = HashMap::new();
 
     for e in expenses {
+        let Some(amount) = amount_of(e, kind) else {
+            continue;
+        };
         let entry = by_acc
             .entry(e.account.to_string())
             .or_insert(AccountBreakdown {
@@ -90,9 +106,9 @@ pub fn by_account(expenses: &[Expense]) -> Vec<AccountBreakdown> {
             });
 
         if e.kind == TransactionKind::Income {
-            entry.income += e.amount;
+            entry.income += amount;
         } else {
-            entry.expense += e.amount;
+            entry.expense += amount;
         }
     }
 
@@ -101,20 +117,25 @@ pub fn by_account(expenses: &[Expense]) -> Vec<AccountBreakdown> {
     result
 }
 
-pub fn timeline(expenses: &[Expense], group_by: &str) -> Vec<TimelinePoint> {
+pub fn timeline(expenses: &[Expense], group_by: GroupBy, kind: AmountKind) -> Vec<TimelinePoint> {
     let mut points: HashMap<String, (Decimal, Decimal)> = HashMap::new();
 
     for e in expenses {
+        let Some(amount) = amount_of(e, kind) else {
+            continue;
+        };
         let period = match group_by {
-            "week" => week_key(e.date),
-            _ => e.date.to_string(),
+            GroupBy::Day => e.date.to_string(),
+            GroupBy::Week => week_key(e.date),
+            GroupBy::Month => format!("{:04}-{:02}", e.date.year(), e.date.month()),
+            GroupBy::Year => format!("{:04}", e.date.year()),
         };
 
         let entry = points.entry(period).or_default();
         if e.kind == TransactionKind::Income {
-            entry.0 += e.amount;
+            entry.0 += amount;
         } else {
-            entry.1 += e.amount;
+            entry.1 += amount;
         }
     }
 
@@ -163,6 +184,16 @@ mod tests {
     }
 
     #[test]
+    fn test_group_by_parse() {
+        assert_eq!(GroupBy::parse("day"), Some(GroupBy::Day));
+        assert_eq!(GroupBy::parse("week"), Some(GroupBy::Week));
+        assert_eq!(GroupBy::parse("month"), Some(GroupBy::Month));
+        assert_eq!(GroupBy::parse("year"), Some(GroupBy::Year));
+        assert_eq!(GroupBy::parse("fortnight"), None);
+        assert_eq!(GroupBy::parse("Day"), None);
+    }
+
+    #[test]
     fn test_summary() {
         let expenses = vec![
             make_expense("4/22/2026", "Food", Account::Cash, dec!(50.0), TransactionKind::Expense),
@@ -181,7 +212,7 @@ mod tests {
                 TransactionKind::Expense,
             ),
         ];
-        let result = summary(&expenses);
+        let result = summary(&expenses, AmountKind::Native);
         assert_eq!(result.total_income, dec!(100));
         assert_eq!(result.total_expense, dec!(80));
         assert_eq!(result.net, dec!(20));
@@ -198,7 +229,7 @@ mod tests {
         let unconverted =
             make_expense("4/23/2026", "Food", Account::Cash, dec!(30.0), TransactionKind::Expense);
 
-        let result = summary_usd(&[income, expense, unconverted]);
+        let result = summary(&[income, expense, unconverted], AmountKind::Usd);
         assert_eq!(result.total_income, dec!(35.42));
         assert_eq!(result.total_expense, dec!(17.71));
         assert_eq!(result.net, dec!(17.71));
@@ -217,7 +248,7 @@ mod tests {
                 TransactionKind::Expense,
             ),
         ];
-        let result = by_category(&expenses);
+        let result = by_category(&expenses, AmountKind::Native);
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].category, "Food");
         assert_eq!(result[0].amount, dec!(100));
@@ -245,8 +276,46 @@ mod tests {
                 TransactionKind::Expense,
             ),
         ];
-        let result = by_account(&expenses);
+        let result = by_account(&expenses, AmountKind::Native);
         assert_eq!(result.len(), 2);
+    }
+
+    #[test]
+    fn test_usd_aggregation_excludes_null_amounts() {
+        let mut converted_food =
+            make_expense("4/22/2026", "Food", Account::Cash, dec!(50.0), TransactionKind::Expense);
+        converted_food.amount_usd = Some(dec!(10));
+        let unconverted_food =
+            make_expense("4/22/2026", "Food", Account::Cash, dec!(30.0), TransactionKind::Expense);
+        let mut converted_transport =
+            make_expense("4/23/2026", "Transport", Account::Cash, dec!(20.0), TransactionKind::Expense);
+        converted_transport.amount_usd = Some(dec!(5));
+        let solo_unconverted =
+            make_expense("4/24/2026", "Food", Account::Cash, dec!(40.0), TransactionKind::Expense);
+        let expenses = [converted_food, unconverted_food, converted_transport, solo_unconverted];
+
+        let totals = summary(&expenses, AmountKind::Usd);
+        assert_eq!(totals.total_expense, dec!(15));
+
+        let categories = by_category(&expenses, AmountKind::Usd);
+        assert_eq!(categories.len(), 2);
+        assert_eq!(categories[0].category, "Food");
+        assert_eq!(categories[0].amount, dec!(10));
+        assert_eq!(categories[0].percentage, dec!(66.67));
+        assert_eq!(categories[1].category, "Transport");
+        assert_eq!(categories[1].amount, dec!(5));
+        assert_eq!(categories[1].percentage, dec!(33.33));
+
+        let accounts = by_account(&expenses, AmountKind::Usd);
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].expense, dec!(15));
+
+        let points = timeline(&expenses, GroupBy::Day, AmountKind::Usd);
+        assert_eq!(points.len(), 2);
+        assert_eq!(points[0].period, "2026-04-22");
+        assert_eq!(points[0].expense, dec!(10));
+        assert_eq!(points[1].period, "2026-04-23");
+        assert_eq!(points[1].expense, dec!(5));
     }
 
     #[test]
@@ -262,8 +331,63 @@ mod tests {
             ),
             make_expense("4/23/2026", "Food", Account::Cash, dec!(20.0), TransactionKind::Expense),
         ];
-        let result = timeline(&expenses, "day");
+        let result = timeline(&expenses, GroupBy::Day, AmountKind::Native);
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].period, "2026-04-22");
+    }
+
+    #[test]
+    fn test_timeline_month_and_year_keys() {
+        let expenses = vec![
+            make_expense("4/22/2026", "Food", Account::Cash, dec!(30.0), TransactionKind::Expense),
+            make_expense("4/30/2026", "Food", Account::Cash, dec!(20.0), TransactionKind::Expense),
+            make_expense("5/1/2026", "Food", Account::Cash, dec!(10.0), TransactionKind::Expense),
+        ];
+        let months = timeline(&expenses, GroupBy::Month, AmountKind::Native);
+        assert_eq!(months.len(), 2);
+        assert_eq!(months[0].period, "2026-04");
+        assert_eq!(months[0].expense, dec!(50));
+        assert_eq!(months[1].period, "2026-05");
+        assert_eq!(months[1].expense, dec!(10));
+
+        let years = timeline(&expenses, GroupBy::Year, AmountKind::Native);
+        assert_eq!(years.len(), 1);
+        assert_eq!(years[0].period, "2026");
+        assert_eq!(years[0].expense, dec!(60));
+    }
+
+    #[test]
+    fn test_timeline_week_keys() {
+        let expenses = vec![
+            make_expense("4/22/2026", "Food", Account::Cash, dec!(30.0), TransactionKind::Expense),
+            make_expense("4/30/2026", "Food", Account::Cash, dec!(20.0), TransactionKind::Expense),
+            make_expense("5/1/2026", "Food", Account::Cash, dec!(10.0), TransactionKind::Expense),
+        ];
+        let result = timeline(&expenses, GroupBy::Week, AmountKind::Native);
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0].period, "2026-04-20 - 2026-04-26");
+        assert_eq!(result[0].expense, dec!(30));
+        assert_eq!(result[1].period, "2026-04-27 - 2026-05-03");
+        assert_eq!(result[1].expense, dec!(30));
+    }
+
+    #[test]
+    fn test_timeline_pads_short_years_for_sort() {
+        let mut year999 = make_expense("4/22/2026", "Food", Account::Cash, dec!(30.0), TransactionKind::Expense);
+        year999.date = NaiveDate::from_ymd_opt(999, 4, 22).unwrap();
+        let mut year1000 =
+            make_expense("4/22/2026", "Food", Account::Cash, dec!(10.0), TransactionKind::Expense);
+        year1000.date = NaiveDate::from_ymd_opt(1000, 4, 22).unwrap();
+
+        let expenses = [year999, year1000];
+
+        let years = timeline(&expenses, GroupBy::Year, AmountKind::Native);
+        assert_eq!(years.len(), 2);
+        assert_eq!(years[0].period, "0999");
+        assert_eq!(years[1].period, "1000");
+
+        let months = timeline(&expenses, GroupBy::Month, AmountKind::Native);
+        assert_eq!(months[0].period, "0999-04");
+        assert_eq!(months[1].period, "1000-04");
     }
 }

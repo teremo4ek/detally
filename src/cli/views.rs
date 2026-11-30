@@ -1,6 +1,9 @@
+use std::collections::BTreeSet;
+
 use crate::common::models::{
-    AccountBreakdown, CategoryBreakdown, Receipt, SummaryResponse, TimelinePoint,
+    AccountBreakdown, CategoryBreakdown, Expense, Receipt, SummaryResponse, TimelinePoint,
 };
+use crate::common::services::analytics_service::AmountKind;
 
 use super::style;
 
@@ -11,7 +14,7 @@ pub fn render_help() -> String {
         ("stats summary [from <date>] [to <date>]", "totals"),
         ("stats category [from <date>] [to <date>]", "spending by category"),
         ("stats account [from <date>] [to <date>]", "income/expense by account"),
-        ("stats timeline [day|week] [from <date>] [to <date>]", "spending over time"),
+        ("stats timeline [day|week|month|year] [from <date>] [to <date>]", "spending over time"),
         ("receipts", "show pending receipts (waiting for a matching CSV import)"),
         ("help", "show this help"),
         ("exit", "quit"),
@@ -23,12 +26,40 @@ pub fn render_help() -> String {
         lines.push(format!(
             "  {}{}  {}",
             style::bold(verb),
-            format_args!("{:<width$}", rest, width = 51 - verb.len()),
+            format_args!("{:<width$}", rest, width = 62 - verb.len()),
             desc
         ));
     }
     lines.push("Dates are YYYY-MM-DD.".into());
+    lines.push("Amounts are in USD; add 'native' for original currencies.".into());
     lines.join("\n")
+}
+
+pub fn stats_caption(expenses: &[Expense], kind: AmountKind) -> Option<String> {
+    match kind {
+        AmountKind::Usd => {
+            let excluded = expenses.iter().filter(|e| e.amount_usd.is_none()).count();
+            if excluded > 0 {
+                let noun = if excluded == 1 { "expense" } else { "expenses" };
+                Some(format!(
+                    "All amounts in USD ({excluded} {noun} excluded, no USD amount)"
+                ))
+            } else {
+                Some("All amounts in USD".into())
+            }
+        }
+        AmountKind::Native => {
+            let currencies: BTreeSet<&str> = expenses.iter().map(|e| e.currency.as_str()).collect();
+            if currencies.len() > 1 {
+                let list = currencies.into_iter().collect::<Vec<_>>().join(", ");
+                Some(format!(
+                    "Mixed currencies ({list}): native sums are not comparable"
+                ))
+            } else {
+                None
+            }
+        }
+    }
 }
 
 pub fn render_summary(s: &SummaryResponse) -> String {
@@ -119,16 +150,17 @@ mod tests {
         let out = render_help();
         let expected = "\
 Commands:
-  upload <path|url>                                    import a Monefy CSV, Euroopt PDF/HTML receipt, or receipt URL
-  stats [from <date>] [to <date>]                      overview: summary + category breakdown
-  stats summary [from <date>] [to <date>]              totals
-  stats category [from <date>] [to <date>]             spending by category
-  stats account [from <date>] [to <date>]              income/expense by account
-  stats timeline [day|week] [from <date>] [to <date>]  spending over time
-  receipts                                             show pending receipts (waiting for a matching CSV import)
-  help                                                 show this help
-  exit                                                 quit
-Dates are YYYY-MM-DD.";
+  upload <path|url>                                               import a Monefy CSV, Euroopt PDF/HTML receipt, or receipt URL
+  stats [from <date>] [to <date>]                                 overview: summary + category breakdown
+  stats summary [from <date>] [to <date>]                         totals
+  stats category [from <date>] [to <date>]                        spending by category
+  stats account [from <date>] [to <date>]                         income/expense by account
+  stats timeline [day|week|month|year] [from <date>] [to <date>]  spending over time
+  receipts                                                        show pending receipts (waiting for a matching CSV import)
+  help                                                            show this help
+  exit                                                            quit
+Dates are YYYY-MM-DD.
+Amounts are in USD; add 'native' for original currencies.";
         assert_eq!(out, expected);
     }
 

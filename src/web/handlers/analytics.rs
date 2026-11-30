@@ -1,10 +1,11 @@
 use axum::extract::{Query, State};
 use axum::Json;
 
-use crate::common::error::AppResult;
+use crate::common::error::{AppError, AppResult};
 use crate::common::models::dto::AnalyticsQuery;
+use crate::common::services::analytics_service::{self, AmountKind, GroupBy};
 use crate::common::services::usd_conversion;
-use crate::common::services::{analytics_service, expense_service};
+use crate::common::services::expense_service;
 use crate::common::state::AppState;
 use crate::web::middleware::auth::AuthUser;
 
@@ -16,7 +17,7 @@ pub async fn summary(
     usd_conversion::convert_to_usd(&state, auth.id).await.ok();
     let expenses =
         expense_service::get_user_expenses(&state, auth.id, query.from, query.to, query.description.as_deref()).await?;
-    Ok(Json(serde_json::to_value(analytics_service::summary_usd(&expenses)).unwrap()))
+    Ok(Json(serde_json::to_value(analytics_service::summary(&expenses, AmountKind::Usd)).unwrap()))
 }
 
 pub async fn by_category(
@@ -26,7 +27,7 @@ pub async fn by_category(
 ) -> AppResult<Json<serde_json::Value>> {
     let expenses =
         expense_service::get_user_expenses(&state, auth.id, query.from, query.to, query.description.as_deref()).await?;
-    Ok(Json(serde_json::to_value(analytics_service::by_category(&expenses)).unwrap()))
+    Ok(Json(serde_json::to_value(analytics_service::by_category(&expenses, AmountKind::Native)).unwrap()))
 }
 
 pub async fn by_account(
@@ -36,7 +37,7 @@ pub async fn by_account(
 ) -> AppResult<Json<serde_json::Value>> {
     let expenses =
         expense_service::get_user_expenses(&state, auth.id, query.from, query.to, query.description.as_deref()).await?;
-    Ok(Json(serde_json::to_value(analytics_service::by_account(&expenses)).unwrap()))
+    Ok(Json(serde_json::to_value(analytics_service::by_account(&expenses, AmountKind::Native)).unwrap()))
 }
 
 pub async fn timeline(
@@ -46,6 +47,13 @@ pub async fn timeline(
 ) -> AppResult<Json<serde_json::Value>> {
     let expenses =
         expense_service::get_user_expenses(&state, auth.id, query.from, query.to, query.description.as_deref()).await?;
-    let group_by = query.group_by.as_deref().unwrap_or("day");
-    Ok(Json(serde_json::to_value(analytics_service::timeline(&expenses, group_by)).unwrap()))
+    let group_by = match query.group_by.as_deref() {
+        None => GroupBy::Day,
+        Some(raw) => GroupBy::parse(raw).ok_or_else(|| {
+            AppError::BadRequest(format!(
+                "invalid group_by '{raw}', expected day, week, month or year"
+            ))
+        })?,
+    };
+    Ok(Json(serde_json::to_value(analytics_service::timeline(&expenses, group_by, AmountKind::Native)).unwrap()))
 }

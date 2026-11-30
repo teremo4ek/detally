@@ -123,7 +123,8 @@ async fn test_by_category() {
     .unwrap();
     assert!(body.is_array());
     assert!(!body.as_array().unwrap().is_empty());
-    assert!(body[0]["amount"].is_string());
+    assert_eq!(body[0]["category"].as_str().unwrap(), "Food");
+    assert_eq!(body[0]["amount"].as_str().unwrap(), "308.63");
     assert!(body[0]["percentage"].is_string());
 }
 
@@ -152,6 +153,12 @@ async fn test_by_account() {
     )
     .unwrap();
     assert!(body.is_array());
+    assert_eq!(body[0]["account"].as_str().unwrap(), "Payment card");
+    assert_eq!(body[0]["income"].as_str().unwrap(), "793");
+    assert_eq!(body[0]["expense"].as_str().unwrap(), "508.60");
+    assert_eq!(body[1]["account"].as_str().unwrap(), "Cash");
+    assert_eq!(body[1]["income"].as_str().unwrap(), "0");
+    assert_eq!(body[1]["expense"].as_str().unwrap(), "50.57");
 }
 
 #[tokio::test]
@@ -179,6 +186,86 @@ async fn test_timeline() {
     )
     .unwrap();
     assert!(body.is_array());
+}
+
+async fn timeline_response(
+    app: &axum::Router,
+    token: &str,
+    query: &str,
+) -> (StatusCode, serde_json::Value) {
+    let res = app
+        .clone()
+        .oneshot(
+            axum::http::Request::builder()
+                .method("GET")
+                .uri(format!("/api/analytics/timeline{query}"))
+                .header("authorization", common::auth_header(token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let status = res.status();
+    let body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    (status, body)
+}
+
+fn timeline_periods(body: &serde_json::Value) -> Vec<&str> {
+    body.as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["period"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn test_timeline_group_by_month() {
+    let (app, token, _) = setup_with_expenses().await;
+    let (status, body) = timeline_response(&app, &token, "?group_by=month").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(timeline_periods(&body), ["2026-04", "2026-05"]);
+    assert_eq!(body[0]["income"].as_str().unwrap(), "510");
+    assert_eq!(body[0]["expense"].as_str().unwrap(), "383.10");
+    assert_eq!(body[1]["income"].as_str().unwrap(), "283");
+    assert_eq!(body[1]["expense"].as_str().unwrap(), "176.07");
+}
+
+#[tokio::test]
+async fn test_timeline_group_by_year() {
+    let (app, token, _) = setup_with_expenses().await;
+    let (status, body) = timeline_response(&app, &token, "?group_by=year").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(timeline_periods(&body), ["2026"]);
+}
+
+#[tokio::test]
+async fn test_timeline_unknown_group_by_is_bad_request() {
+    let (app, token, _) = setup_with_expenses().await;
+    let (status, body) = timeline_response(&app, &token, "?group_by=fortnight").await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"].as_str().unwrap().contains("group_by"));
+}
+
+#[tokio::test]
+async fn test_timeline_without_group_by_defaults_to_day() {
+    let (app, token, _) = setup_with_expenses().await;
+    let (status, body) = timeline_response(&app, &token, "").await;
+
+    assert_eq!(status, StatusCode::OK);
+    let periods = timeline_periods(&body);
+    assert_eq!(periods.len(), 11);
+    for period in periods {
+        assert!(chrono::NaiveDate::parse_from_str(period, "%Y-%m-%d").is_ok());
+    }
 }
 
 #[tokio::test]

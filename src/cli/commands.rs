@@ -3,6 +3,7 @@ use uuid::Uuid;
 
 use crate::common::error::{AppError, AppResult};
 use crate::common::models::ReceiptStatus;
+use crate::common::services::analytics_service::{AmountKind, GroupBy};
 use crate::common::services::expense_service::{self, UploadOutcome};
 use crate::common::services::{analytics_service, receipt_service};
 use crate::common::state::AppState;
@@ -16,6 +17,7 @@ pub enum Command {
     },
     Stats {
         view: Option<StatsView>,
+        kind: AmountKind,
         from: Option<NaiveDate>,
         to: Option<NaiveDate>,
     },
@@ -30,12 +32,6 @@ pub enum StatsView {
     Category,
     Account,
     Timeline { group_by: GroupBy },
-}
-
-#[derive(Debug)]
-pub enum GroupBy {
-    Day,
-    Week,
 }
 
 #[derive(Debug)]
@@ -76,6 +72,7 @@ pub fn parse_command(line: &str) -> AppResult<Command> {
 
 fn parse_stats(rest: &str) -> AppResult<Command> {
     let mut view: Option<StatsView> = None;
+    let mut kind: Option<AmountKind> = None;
     let mut from: Option<NaiveDate> = None;
     let mut to: Option<NaiveDate> = None;
 
@@ -96,23 +93,25 @@ fn parse_stats(rest: &str) -> AppResult<Command> {
                 if view.is_some() {
                     return Err(AppError::BadRequest("duplicate stats view".into()));
                 }
-                let group_by = match tokens.peek() {
-                    Some(&"day") => {
+                let group_by = match tokens.peek().copied().and_then(GroupBy::parse) {
+                    Some(group_by) => {
                         tokens.next();
-                        GroupBy::Day
+                        group_by
                     }
-                    Some(&"week") => {
-                        tokens.next();
-                        GroupBy::Week
-                    }
-                    _ => GroupBy::Day,
+                    None => GroupBy::Month,
                 };
                 view = Some(StatsView::Timeline { group_by });
             }
-            "day" | "week" => {
+            "day" | "week" | "month" | "year" => {
                 return Err(AppError::BadRequest(format!(
                     "'{token}' is only valid right after 'timeline'"
                 )));
+            }
+            "native" => {
+                if kind.is_some() {
+                    return Err(AppError::BadRequest("duplicate 'native'".into()));
+                }
+                kind = Some(AmountKind::Native);
             }
             "from" | "to" => {
                 let value = tokens.next().ok_or_else(|| {
@@ -143,7 +142,12 @@ fn parse_stats(rest: &str) -> AppResult<Command> {
         }
     }
 
-    Ok(Command::Stats { view, from, to })
+    Ok(Command::Stats {
+        view,
+        kind: kind.unwrap_or(AmountKind::Usd),
+        from,
+        to,
+    })
 }
 
 pub async fn execute(state: &AppState, user_id: Uuid, command: &Command) -> AppResult<Outcome> {
@@ -218,7 +222,12 @@ pub async fn execute(state: &AppState, user_id: Uuid, command: &Command) -> AppR
             };
             Ok(Outcome::Output(output))
         }
-        Command::Stats { view, from, to } => {
+        Command::Stats {
+            view,
+            kind,
+            from,
+            to,
+        } => {
             let expenses =
                 expense_service::get_user_expenses(state, user_id, *from, *to, None).await?;
             if expenses.is_empty() {
@@ -229,27 +238,27 @@ pub async fn execute(state: &AppState, user_id: Uuid, command: &Command) -> AppR
             let rendered = match view {
                 None => format!(
                     "{}\n\n{}",
-                    views::render_summary(&analytics_service::summary(&expenses)),
-                    views::render_categories(&analytics_service::by_category(&expenses))
+                    views::render_summary(&analytics_service::summary(&expenses, *kind)),
+                    views::render_categories(&analytics_service::by_category(&expenses, *kind))
                 ),
                 Some(StatsView::Summary) => {
-                    views::render_summary(&analytics_service::summary(&expenses))
+                    views::render_summary(&analytics_service::summary(&expenses, *kind))
                 }
                 Some(StatsView::Category) => {
-                    views::render_categories(&analytics_service::by_category(&expenses))
+                    views::render_categories(&analytics_service::by_category(&expenses, *kind))
                 }
                 Some(StatsView::Account) => {
-                    views::render_accounts(&analytics_service::by_account(&expenses))
+                    views::render_accounts(&analytics_service::by_account(&expenses, *kind))
                 }
-                Some(StatsView::Timeline { group_by }) => {
-                    let group_by = match group_by {
-                        GroupBy::Day => "day",
-                        GroupBy::Week => "week",
-                    };
-                    views::render_timeline(&analytics_service::timeline(&expenses, group_by))
-                }
+                Some(StatsView::Timeline { group_by }) => views::render_timeline(
+                    &analytics_service::timeline(&expenses, *group_by, *kind),
+                ),
             };
-            Ok(Outcome::Output(rendered))
+            let output = match views::stats_caption(&expenses, *kind) {
+                Some(caption) => format!("{caption}\n\n{rendered}"),
+                None => rendered,
+            };
+            Ok(Outcome::Output(output))
         }
         Command::Receipts => {
             let receipts = receipt_service::list_pending_receipts(state, user_id).await?;
@@ -303,6 +312,26 @@ date,account,category,amount,currency,converted amount,currency,description
 5/1/2026,Cash,Food,-30,BYN,-30,BYN,
 ";
 
+    const MIXED_CSV: &str = "\
+date,account,category,amount,currency,converted amount,currency,description
+4/22/2026,Cash,Food,-50,BYN,-50,BYN,
+5/1/2026,Cash,Food,-25,EUR,-25,EUR,
+";
+
+    async fn import_unconverted(state: &AppState, user_id: Uuid, csv: &str) {
+        usd_conversion::seed_usd_rates_for(state, csv, dec!(2.5)).await;
+        expense_service::import_csv(state, user_id, csv)
+            .await
+            .unwrap();
+    }
+
+    async fn import_converted(state: &AppState, user_id: Uuid, csv: &str) {
+        import_unconverted(state, user_id, csv).await;
+        usd_conversion::convert_to_usd(state, user_id)
+            .await
+            .unwrap();
+    }
+
     #[test]
     fn test_parse_upload() {
         let cmd = parse_command("upload /tmp/my data.csv").unwrap();
@@ -316,12 +345,13 @@ date,account,category,amount,currency,converted amount,currency,description
     }
 
     #[test]
-    fn test_parse_stats_default() {
+    fn test_parse_stats_defaults() {
         let cmd = parse_command("stats").unwrap();
         assert!(matches!(
             cmd,
             Command::Stats {
                 view: None,
+                kind: AmountKind::Usd,
                 from: None,
                 to: None
             }
@@ -354,25 +384,69 @@ date,account,category,amount,currency,converted amount,currency,description
     }
 
     #[test]
-    fn test_parse_stats_timeline() {
+    fn test_parse_stats_timeline_periods() {
+        for (line, expected) in [
+            ("stats timeline", GroupBy::Month),
+            ("stats timeline day", GroupBy::Day),
+            ("stats timeline week", GroupBy::Week),
+            ("stats timeline month", GroupBy::Month),
+            ("stats timeline year", GroupBy::Year),
+        ] {
+            let cmd = parse_command(line).unwrap();
+            assert!(
+                matches!(
+                    cmd,
+                    Command::Stats {
+                        view: Some(StatsView::Timeline { group_by }),
+                        kind: AmountKind::Usd,
+                        ..
+                    } if group_by == expected
+                ),
+                "expected group_by {expected:?} for '{line}'"
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_stats_timeline_period_not_eaten_by_modifiers() {
+        let cmd = parse_command("stats timeline native from 2026-04-01 to 2026-04-30").unwrap();
         assert!(matches!(
-            parse_command("stats timeline").unwrap(),
+            cmd,
             Command::Stats {
                 view: Some(StatsView::Timeline {
-                    group_by: GroupBy::Day
+                    group_by: GroupBy::Month
                 }),
-                ..
+                kind: AmountKind::Native,
+                from: Some(_),
+                to: Some(_),
             }
         ));
-        assert!(matches!(
-            parse_command("stats timeline week").unwrap(),
-            Command::Stats {
-                view: Some(StatsView::Timeline {
-                    group_by: GroupBy::Week
-                }),
-                ..
-            }
-        ));
+    }
+
+    #[test]
+    fn test_parse_stats_native_positions() {
+        for line in [
+            "stats native",
+            "stats native summary",
+            "stats summary native",
+            "stats native from 2026-04-01 to 2026-04-30",
+            "stats from 2026-04-01 native to 2026-04-30",
+            "stats native timeline",
+            "stats native timeline month",
+            "stats timeline year native",
+        ] {
+            let cmd = parse_command(line).unwrap();
+            assert!(
+                matches!(cmd, Command::Stats { kind: AmountKind::Native, .. }),
+                "expected native kind for '{line}'"
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_duplicate_native() {
+        let err = parse_command("stats native summary native").unwrap_err();
+        assert!(err.to_string().contains("duplicate 'native'"));
     }
 
     #[test]
@@ -380,7 +454,7 @@ date,account,category,amount,currency,converted amount,currency,description
         let cmd = parse_command("stats from 2026-04-01 to 2026-04-30").unwrap();
         assert!(matches!(
             cmd,
-            Command::Stats { view: None, from: Some(f), to: Some(t) }
+            Command::Stats { view: None, from: Some(f), to: Some(t), .. }
                 if f == NaiveDate::from_ymd_opt(2026, 4, 1).unwrap()
                     && t == NaiveDate::from_ymd_opt(2026, 4, 30).unwrap()
         ));
@@ -409,9 +483,18 @@ date,account,category,amount,currency,converted amount,currency,description
     }
 
     #[test]
-    fn test_parse_day_without_timeline() {
-        assert!(parse_command("stats day").is_err());
-        assert!(parse_command("stats week").is_err());
+    fn test_parse_bare_period_words_without_timeline() {
+        for word in ["day", "week", "month", "year"] {
+            let err = parse_command(&format!("stats {word}")).unwrap_err();
+            assert!(err
+                .to_string()
+                .contains(&format!("'{word}' is only valid right after 'timeline'")));
+
+            let err = parse_command(&format!("stats summary {word}")).unwrap_err();
+            assert!(err
+                .to_string()
+                .contains(&format!("'{word}' is only valid right after 'timeline'")));
+        }
     }
 
     #[test]
@@ -605,13 +688,15 @@ date,account,category,amount,currency,converted amount,currency,description
             .await
             .unwrap();
 
-        let cmd = parse_command("stats").unwrap();
+        let cmd = parse_command("stats native").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.contains("100.00"));
                 assert!(text.contains("80.00"));
                 assert!(text.contains("20.00"));
                 assert!(text.contains("Food"));
+                assert!(!text.contains("amounts in USD"));
+                assert!(!text.contains("Mixed currencies"));
             }
             Outcome::Exit => panic!("expected output"),
         }
@@ -624,11 +709,122 @@ date,account,category,amount,currency,converted amount,currency,description
             .await
             .unwrap();
 
-        let cmd = parse_command("stats from 2026-05-01 to 2026-05-31").unwrap();
+        let cmd = parse_command("stats native from 2026-05-01 to 2026-05-31").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.contains("30.00"));
                 assert!(!text.contains("50.00"));
+            }
+            Outcome::Exit => panic!("expected output"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_execute_stats_usd_sums_and_caption() {
+        let (state, user_id) = registered_state().await;
+        import_converted(&state, user_id, OVERVIEW_CSV).await;
+
+        let cmd = parse_command("stats").unwrap();
+        match execute(&state, user_id, &cmd).await.unwrap() {
+            Outcome::Output(text) => {
+                assert!(text.starts_with("All amounts in USD\n\n"));
+                assert!(text.contains("40.00"));
+                assert!(text.contains("32.00"));
+                assert!(text.contains("8.00"));
+                assert!(text.contains("Food"));
+            }
+            Outcome::Exit => panic!("expected output"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_execute_stats_native_sums_after_conversion() {
+        let (state, user_id) = registered_state().await;
+        import_converted(&state, user_id, OVERVIEW_CSV).await;
+
+        let cmd = parse_command("stats native").unwrap();
+        match execute(&state, user_id, &cmd).await.unwrap() {
+            Outcome::Output(text) => {
+                assert!(text.contains("100.00"));
+                assert!(text.contains("80.00"));
+                assert!(text.contains("20.00"));
+                assert!(!text.contains("amounts in USD"));
+                assert!(!text.contains("Mixed currencies"));
+                assert!(!text.contains("40.00"));
+            }
+            Outcome::Exit => panic!("expected output"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_execute_stats_usd_excluded_caption_with_eur_row() {
+        let (state, user_id) = registered_state().await;
+        import_converted(&state, user_id, MIXED_CSV).await;
+
+        let cmd = parse_command("stats").unwrap();
+        match execute(&state, user_id, &cmd).await.unwrap() {
+            Outcome::Output(text) => {
+                assert!(text.starts_with(
+                    "All amounts in USD (1 expense excluded, no USD amount)\n\n"
+                ));
+                assert!(text.contains("20.00"));
+                assert!(!text.contains("25.00"));
+            }
+            Outcome::Exit => panic!("expected output"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_execute_stats_does_not_convert() {
+        let (state, user_id) = registered_state().await;
+        import_unconverted(&state, user_id, OVERVIEW_CSV).await;
+
+        let cmd = parse_command("stats").unwrap();
+        match execute(&state, user_id, &cmd).await.unwrap() {
+            Outcome::Output(text) => {
+                assert!(text.starts_with(
+                    "All amounts in USD (3 expenses excluded, no USD amount)\n\n"
+                ));
+                assert!(text.contains("0.00"));
+                assert!(text.contains("Category"));
+                assert!(!text.contains("Food"));
+                assert!(!text.contains("80.00"));
+            }
+            Outcome::Exit => panic!("expected output"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_execute_stats_native_mixed_currency_warning() {
+        let (state, user_id) = registered_state().await;
+        import_converted(&state, user_id, MIXED_CSV).await;
+
+        let cmd = parse_command("stats native").unwrap();
+        match execute(&state, user_id, &cmd).await.unwrap() {
+            Outcome::Output(text) => {
+                assert!(
+                    text.starts_with("Mixed currencies (BYN, EUR): native sums are not comparable\n\n")
+                );
+                assert!(text.contains("75.00"));
+            }
+            Outcome::Exit => panic!("expected output"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_execute_stats_timeline_defaults_to_month() {
+        let (state, user_id) = registered_state().await;
+        import_converted(&state, user_id, OVERVIEW_CSV).await;
+
+        let cmd = parse_command("stats timeline").unwrap();
+        match execute(&state, user_id, &cmd).await.unwrap() {
+            Outcome::Output(text) => {
+                assert!(text.contains("All amounts in USD"));
+                assert!(text.contains("2026-04"));
+                assert!(text.contains("2026-05"));
+                assert!(!text.contains("2026-04-22"));
+                assert!(text.contains("20.00"));
+                assert!(text.contains("12.00"));
             }
             Outcome::Exit => panic!("expected output"),
         }
