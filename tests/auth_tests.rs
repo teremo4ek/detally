@@ -185,7 +185,7 @@ async fn test_root_serves_landing_page() {
         .await
         .unwrap();
     let body = String::from_utf8(body.to_vec()).unwrap();
-    assert!(body.contains("Expense Tracker"));
+    assert!(body.contains("Detally"));
 }
 
 #[tokio::test]

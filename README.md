@@ -1,8 +1,8 @@
-# Expense Tracker API
+# Detally
 
-A production-ready REST API for tracking and analyzing personal expenses. Upload CSV files exported from [Monefy](https://www.monefy.com) and get aggregated analytics via JSON endpoints.
+The name blends **detail** and **tally**: a detailed tally of your spending.
 
-Built with Rust to practice async programming, web frameworks, and modern Rust patterns.
+Personal spending control with maximum detail. CSV exports from [Monefy](https://www.monefy.com) provide the transactions, store receipts add line items to matching expenses, and everything is analyzed by category, account, and time, with USD conversion built in — through the web UI, the interactive CLI, and JSON endpoints.
 
 ## Tech Stack
 

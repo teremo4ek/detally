@@ -1,10 +1,10 @@
 use axum::routing::get;
-use expense_tracker::cli;
-use expense_tracker::common::config::Config;
+use detally::cli;
+use detally::common::config::Config;
 #[cfg(debug_assertions)]
-use expense_tracker::common::debug_setup;
-use expense_tracker::common::state::AppState;
-use expense_tracker::web::routes;
+use detally::common::debug_setup;
+use detally::common::state::AppState;
+use detally::web::routes;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -13,7 +13,7 @@ async fn main() {
         None => run_server().await,
         Some("cli") => cli::run().await,
         Some(_) => {
-            eprintln!("Unknown argument. Usage: expense_tracker [cli]");
+            eprintln!("Unknown argument. Usage: detally [cli]");
             std::process::exit(2);
         }
     }
