@@ -97,7 +97,7 @@ pub async fn fetch_bytes(url: &str) -> AppResult<Vec<u8>> {
         ensure_public_host(&url).await?;
         let current = client()?
             .get(url.clone())
-            .header("user-agent", "expense-tracker")
+            .header("user-agent", "detally")
             .send()
             .await
             .map_err(|e| AppError::ExternalApi(format!("cannot fetch '{url}': {e}")))?;

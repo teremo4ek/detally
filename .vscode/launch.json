@@ -7,15 +7,15 @@
         {
             "type": "lldb",
             "request": "launch",
-            "name": "Debug executable 'expense_tracker'",
+            "name": "Debug executable 'detally'",
             "cargo": {
                 "args": [
                     "build",
-                    "--bin=expense_tracker",
-                    "--package=expense_tracker"
+                    "--bin=detally",
+                    "--package=detally"
                 ],
                 "filter": {
-                    "name": "expense_tracker",
+                    "name": "detally",
                     "kind": "bin"
                 }
             },

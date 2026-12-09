@@ -12,7 +12,7 @@ use super::line_io::LineIo;
 use super::style;
 
 pub(crate) async fn run(io: &mut dyn LineIo, state: AppState) -> AppResult<()> {
-    write_line(io, "Expense Tracker CLI")?;
+    write_line(io, "Detally CLI")?;
 
     let user = match authenticate(io, &state).await? {
         Some(user) => user,
@@ -23,7 +23,7 @@ pub(crate) async fn run(io: &mut dyn LineIo, state: AppState) -> AppResult<()> {
     };
     write_line(io, "Type 'help' for available commands.")?;
 
-    while let Some(line) = io.read_line("expense> ")? {
+    while let Some(line) = io.read_line("detally> ")? {
         if line.is_empty() {
             continue;
         }

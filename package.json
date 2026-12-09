@@ -1,4 +1,5 @@
 {
+  "name": "detally",
   "dependencies": {
     "@playwright/test": "^1.65.1"
   }

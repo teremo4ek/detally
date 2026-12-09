@@ -4,10 +4,10 @@ use axum::Router;
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 
-use expense_tracker::common::config::Config;
-use expense_tracker::common::services::{auth_service, expense_service};
-use expense_tracker::common::state::AppState;
-use expense_tracker::web::routes;
+use detally::common::config::Config;
+use detally::common::services::{auth_service, expense_service};
+use detally::common::state::AppState;
+use detally::web::routes;
 
 pub async fn create_test_app() -> Router {
     create_test_app_with_state().await.0

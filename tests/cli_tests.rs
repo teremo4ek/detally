@@ -7,7 +7,7 @@ use rust_decimal::{Decimal, dec};
 
 fn temp_db_url() -> (String, PathBuf) {
     let path =
-        std::env::temp_dir().join(format!("expense_tracker_test_{}.db", uuid::Uuid::new_v4()));
+        std::env::temp_dir().join(format!("detally_test_{}.db", uuid::Uuid::new_v4()));
     (format!("sqlite:{}", path.display()), path)
 }
 
@@ -19,7 +19,7 @@ fn cleanup_db(path: &Path) {
 }
 
 fn run_cli_with_db(args: &[&str], script: &str, db_url: &str) -> (String, String, Option<i32>) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_expense_tracker"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_detally"))
         .args(args)
         .env("DATABASE_URL", db_url)
         .stdin(Stdio::piped())
@@ -84,7 +84,7 @@ fn timeline_row(period: &str, income: Decimal, expense: Decimal) -> String {
 }
 
 async fn seed_rate_for(db_url: &str, date: chrono::NaiveDate) {
-    let pool = expense_tracker::common::db::connect(db_url).await.unwrap();
+    let pool = detally::common::db::connect(db_url).await.unwrap();
     sqlx::query(
         "INSERT OR REPLACE INTO nbrb_rates (date, currency, base_currency, rate)
          VALUES (?, 'USD', 'BYN', '2.8230')",
@@ -97,8 +97,8 @@ async fn seed_rate_for(db_url: &str, date: chrono::NaiveDate) {
 }
 
 async fn seed_fixture_rates(db_url: &str) {
-    let pool = expense_tracker::common::db::connect(db_url).await.unwrap();
-    let expenses = expense_tracker::common::services::expense_service::parse_csv(
+    let pool = detally::common::db::connect(db_url).await.unwrap();
+    let expenses = detally::common::services::expense_service::parse_csv(
         include_str!("fixtures/monefy.csv"),
         uuid::Uuid::new_v4(),
     )
