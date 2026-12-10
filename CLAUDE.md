@@ -43,7 +43,7 @@ Always run `cargo clippy` and `cargo test` before reporting work as done.
 
 - Unit tests go in `#[cfg(test)] mod tests` in the same file
 - Stay offline: `import_csv` alone never converts, so USD assertions need seeded `nbrb_rates` (`common::seed_fixture_rates` / `seed_rate` in `tests/common/mod.rs`; in-crate `usd_conversion::seed_usd_rates` / `seed_usd_rate`) or a fetcher injected into `usd_conversion::convert`. CLI tests open the temp DB with `db::connect` before spawning
-- Exception: `helpers/nbrb.rs` unit tests call the real `api.nbrb.by` and may fail with ECONNRESET — rerun them (`cargo test --lib nbrb`) before suspecting a regression
+- `cargo test` is fully offline. The live tests in `helpers/nbrb.rs` are `#[ignore]`d — run them with `cargo test --lib nbrb -- --ignored` when touching NBRB code or when BYN stops converting. Their failure is the API or network (ECONNRESET happens), not a regression. The stubbed tests replay recorded responses, so only the live run detects an NBRB API change
 - CLI tests spawn the real binary with a unique temp DB each (`Command::env("DATABASE_URL", …)`) — safe because dotenvy never overrides preset vars
 - Fixtures in `tests/fixtures/`: fixture УИs (`…A1`–`…A4`) differ from the УИs embedded in unit-test consts, so DB tests never collide on `(user_id, fiscal_id)`. Anything that uploads `check.pdf`/`check2.pdf` needs `pdftotext` on PATH; HTML receipt tests and URL tests (validation only) need neither `pdftotext` nor network
 
