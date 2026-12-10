@@ -1,6 +1,5 @@
 /target
 .env
-.claude/
 node_modules/
 .playwright-mcp/
 .venv/
