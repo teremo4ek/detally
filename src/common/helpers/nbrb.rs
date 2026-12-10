@@ -38,13 +38,18 @@ fn rate_url(base_url: &str, currency: Currency, date: NaiveDate) -> String {
 
 // check api https://www.nbrb.by/apihelp/exrates
 pub async fn get_rate(currency: Currency, date: NaiveDate) -> AppResult<Decimal> {
-    get_rate_from(NBRB_API, currency, date).await
+    get_rate_from(http::client()?, NBRB_API, currency, date).await
 }
 
-async fn get_rate_from(base_url: &str, currency: Currency, date: NaiveDate) -> AppResult<Decimal> {
+async fn get_rate_from(
+    client: &reqwest::Client,
+    base_url: &str,
+    currency: Currency,
+    date: NaiveDate,
+) -> AppResult<Decimal> {
     let url = rate_url(base_url, currency, date);
 
-    let response = http::client()?
+    let response = client
         .get(&url)
         .send()
         .await
@@ -80,6 +85,7 @@ mod tests {
     const NOT_FOUND_BODY: &str = r#"{"type":"https://tools.ietf.org/html/rfc7231#section-6.5.4","title":"Not Found","status":404,"traceId":"|5d1b1050-4f38f9cbf93db73d."}"#;
 
     struct StubNbrb {
+        client: reqwest::Client,
         base_url: String,
         task: JoinHandle<()>,
     }
@@ -90,7 +96,12 @@ mod tests {
         }
     }
 
-    // loopback is reachable because get_rate sends through http::client() directly,
+    // http_proxy or a system proxy would route the loopback stub through the proxy
+    fn direct_client() -> reqwest::Client {
+        reqwest::Client::builder().no_proxy().build().unwrap()
+    }
+
+    // loopback is reachable because get_rate talks to the client directly,
     // not through the SSRF-guarded fetch_bytes
     async fn stub_nbrb(status: StatusCode, body: &'static str) -> StubNbrb {
         let app = Router::new().route(
@@ -102,7 +113,11 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        StubNbrb { base_url, task }
+        StubNbrb {
+            client: direct_client(),
+            base_url,
+            task,
+        }
     }
 
     fn date(year: i32, month: u32, day: u32) -> NaiveDate {
@@ -124,7 +139,9 @@ mod tests {
             (Currency::Eur, date(2023, 8, 21), EUR_BODY, dec!(3.4009)),
         ] {
             let stub = stub_nbrb(StatusCode::OK, body).await;
-            let rate = get_rate_from(&stub.base_url, currency, day).await.unwrap();
+            let rate = get_rate_from(&stub.client, &stub.base_url, currency, day)
+                .await
+                .unwrap();
             assert_eq!(rate, expected, "{currency:?} on {day}");
         }
     }
@@ -132,9 +149,14 @@ mod tests {
     #[tokio::test]
     async fn non_success_status_is_external_api_error() {
         let stub = stub_nbrb(StatusCode::NOT_FOUND, NOT_FOUND_BODY).await;
-        let err = get_rate_from(&stub.base_url, Currency::Usd, date(2030, 1, 1))
-            .await
-            .unwrap_err();
+        let err = get_rate_from(
+            &stub.client,
+            &stub.base_url,
+            Currency::Usd,
+            date(2030, 1, 1),
+        )
+        .await
+        .unwrap_err();
         assert!(
             matches!(err, AppError::ExternalApi(ref msg) if msg.contains("404")),
             "{err:?}"
@@ -144,7 +166,23 @@ mod tests {
     #[tokio::test]
     async fn malformed_body_is_external_api_error() {
         let stub = stub_nbrb(StatusCode::OK, "not json").await;
-        let err = get_rate_from(&stub.base_url, Currency::Usd, date(2023, 1, 10))
+        let err = get_rate_from(
+            &stub.client,
+            &stub.base_url,
+            Currency::Usd,
+            date(2023, 1, 10),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, AppError::ExternalApi(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn unsent_request_is_external_api_error() {
+        // a base URL without a host fails inside send() — the line that also maps transport
+        // errors — without racing on a closed port
+        let client = direct_client();
+        let err = get_rate_from(&client, "", Currency::Usd, date(2023, 1, 10))
             .await
             .unwrap_err();
         assert!(matches!(err, AppError::ExternalApi(_)), "{err:?}");

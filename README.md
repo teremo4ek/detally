@@ -290,7 +290,7 @@ tests/
 
 ## Testing
 
-- **189 unit tests** — CSV and receipt parsing, receipt matching, analytics calculations, JWT generation/validation, password hashing, NBRB rate parsing, CLI commands/session. Three more are live NBRB checks kept behind `#[ignore]` (see below)
+- **190 unit tests** — CSV and receipt parsing, receipt matching, analytics calculations, JWT generation/validation, password hashing, NBRB rate parsing, CLI commands/session. Three more are live NBRB checks kept behind `#[ignore]` (see below)
 - **57 integration tests** — 40 web flows via `tower::ServiceExt::oneshot`, 17 CLI flows by spawning the real binary (including data persistence across runs)
 
 ```sh
