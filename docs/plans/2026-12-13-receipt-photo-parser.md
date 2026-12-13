@@ -458,7 +458,7 @@ git commit -m "Document the photo-only receipt layout and QR fiscal id"
 
 | Task | Commit | Result |
 | ---- | ------ | ------ |
-| 1    |        | |
-| 2    |        | |
-| 3    |        | |
-| 4    |        | |
+| 1    | `76c1c52` | `cargo test --lib receipt_service` — 58 passed, 4 ignored |
+| 2    | `5347007` | `cargo test --lib receipt_service` (62 passed, 5 ignored) + `cargo test --lib ocr -- --ignored` (5 passed) |
+| 3    | `b6aadfe` | `cargo test --lib live_ocr_real_photos -- --ignored` — 1 passed |
+| 4    | (final commit) | `cargo clippy` clean; `cargo test` 207 unit + 57 integration passed; `cargo test ocr -- --ignored` 8 passed; local CLI dedup check passed |

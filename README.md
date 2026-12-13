@@ -127,7 +127,7 @@ CSV upload response (`201 Created`):
 
 ## Receipts
 
-`upload` also accepts store receipts (Euroopt, Соседи) as PDF files, HTML pages, or photos, sent as a file or fetched from a URL (`POST /api/receipts/url`, CLI `upload <url>` — `http`/`https` only, 2 MiB max, private-network addresses rejected). PDFs need a text layer (no OCR) and `pdftotext` from poppler on `PATH`.
+`upload` also accepts store receipts (Euroopt PDF, Соседи HTML, and receipt photos with a coded price line under a wrapped name) as PDF files, HTML pages, or photos, sent as a file or fetched from a URL (`POST /api/receipts/url`, CLI `upload <url>` — `http`/`https` only, 2 MiB max, private-network addresses rejected). PDFs need a text layer (no OCR) and `pdftotext` from poppler on `PATH`.
 
 Photos (JPEG, PNG, HEIC, WebP) are read by an OCR engine that lives in the project folder: nothing is installed system-wide and nothing is looked up on `PATH`. Build it once on macOS (needs Xcode or its command line tools):
 
@@ -135,11 +135,11 @@ Photos (JPEG, PNG, HEIC, WebP) are read by an OCR engine that lives in the proje
 swiftc -O tools/detally-ocr/main.swift -o tools/detally-ocr/detally-ocr
 ```
 
-The engine has a neutral contract, so another OS can drop in its own executable at the same path without a change to the import pipeline: the image bytes go in on stdin, recognized text lines come out on stdout, and a failure is a non-zero exit with a message on stderr. The engine has to read stdin to the end before it writes more than a pipe buffer to stdout or stderr, because the caller sends the whole image first and reads the two pipes only afterwards. A photo then goes through the same parser, matching, and pending logic as a PDF or HTML receipt, which means its text has to match one of the supported receipt formats. Recognition of real phone photos is work in progress: today only a clean image of a Euroopt receipt (`tests/fixtures/check_photo.png`) imports end to end. Without the built engine, uploading a photo fails with an error that names the path to build. Photos are a CLI feature for now: the CLI reads a photo straight from disk, while the web endpoint keeps the default 2 MB request limit and the web UI has no photo handling yet.
+The engine has a neutral contract, so another OS can drop in its own executable at the same path without a change to the import pipeline: the image bytes go in on stdin, recognized text lines come out on stdout followed by one `QR <payload>` line per decoded QR code, and a failure is a non-zero exit with a message on stderr. The engine has to read stdin to the end before it writes more than a pipe buffer to stdout or stderr, because the caller sends the whole image first and reads the two pipes only afterwards. A photo then goes through the same parser, matching, and pending logic as a PDF or HTML receipt. Three receipt layouts are understood: Euroopt PDF (item code, name, price line), Соседи HTML (name, codeless price line), and the photo layout (wrapped name lines over a coded price line, `БАНК.КАРТА` card label). When a photo's QR code decodes to a fiscal id, the parser uses it instead of the printed `УИ` so OCR look-alike misreads do not break deduplication. Without the built engine, uploading a photo fails with an error that names the path to build. Photos are a CLI feature for now: the CLI reads a photo straight from disk, while the web endpoint keeps the default 2 MB request limit and the web UI has no photo handling yet.
 
 Receipts **never create or modify transactions** — the CSV stays the single source of truth for balances and analytics. A receipt _enriches_ an existing expense:
 
-1. The parser extracts the date, total, account (card vs cash), the unique fiscal id (`УИ`), and every line item (code, name, unit price, quantity, discount, line total); the items sum is cross-checked against the receipt total.
+1. The parser extracts the date, total, account (card vs cash), the unique fiscal id (from the receipt's QR code when decoded, otherwise the printed `УИ`), and every line item (code, name, unit price, quantity, discount, line total); the items sum is cross-checked against the receipt total.
 2. The receipt is matched against the user's expenses by date (`kind = expense`, currency `BYN`, no receipt attached yet): an exact `amount == total` match wins (first in insertion order), otherwise the closest free expense within 1 BYN attaches (minimal delta, earliest on ties).
 3. On a match, the receipt is linked to that expense together with its line items (`GET /api/expenses/{id}/receipt` returns them).
 4. No match → the receipt is stored as **pending** with a clear warning (`GET /api/receipts/pending`, CLI `receipts`); every later CSV import retries matching and reports `receipts_attached` (exact matches for all pending receipts are tried before any tolerance match).
@@ -301,7 +301,10 @@ tests/
 ├── fixtures/check3.html        # Соседи receipt for tests
 ├── fixtures/check4.html        # Соседи receipt with a discount line
 ├── fixtures/check_photo.png    # check.pdf text rendered as an image, for the OCR tests
-└── fixtures/check_photo_rotated.jpg  # the same image stored sideways, EXIF orientation 6
+├── fixtures/check_photo_rotated.jpg  # the same image stored sideways, EXIF orientation 6
+├── fixtures/multiline_receipt.txt    # synthetic wrapped-name / coded-price receipt text
+├── fixtures/multiline_qr.png         # QR code for the synthetic receipt's fiscal id
+└── fixtures/multiline_photo.png      # multiline_receipt.txt rendered with its QR code
 
 tools/
 └── detally-ocr/main.swift      # OCR engine for receipt photos (macOS Vision)
@@ -309,14 +312,15 @@ tools/
 
 ## Testing
 
-- **195 unit tests** — CSV and receipt parsing, receipt matching, analytics calculations, JWT generation/validation, password hashing, NBRB rate parsing, receipt photo sniffing and routing, CLI commands/session. Seven more are live checks kept behind `#[ignore]` (see below)
+- **207 unit tests** — CSV and receipt parsing, receipt matching, analytics calculations, JWT generation/validation, password hashing, NBRB rate parsing, receipt photo sniffing and routing, CLI commands/session. Nine more are live checks kept behind `#[ignore]` (see below)
 - **57 integration tests** — 40 web flows via `tower::ServiceExt::oneshot`, 17 CLI flows by spawning the real binary (including data persistence across runs). Two more live OCR flows are kept behind `#[ignore]`
 
 ```sh
-cargo test                            # run all tests (offline, no OCR engine needed)
-cargo test --lib nbrb -- --ignored    # live NBRB API check (needs network)
-cargo test ocr -- --ignored           # live OCR check (needs the built engine, macOS)
-cargo test -- --test-threads=1        # sequential (useful for shared state)
+cargo test                              # run all tests (offline, no OCR engine needed)
+cargo test --lib nbrb -- --ignored      # live NBRB API check (needs network)
+cargo test ocr -- --ignored             # live OCR check (needs the built engine, macOS)
+cargo test ocr -- --ignored --nocapture # include printed summary for local real photos
+cargo test -- --test-threads=1          # sequential (useful for shared state)
 ```
 
 ## Key Patterns

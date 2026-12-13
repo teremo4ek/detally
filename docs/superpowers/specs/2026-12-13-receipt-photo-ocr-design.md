@@ -18,7 +18,6 @@ Production runs on Linux, so the OCR engine has to be replaceable without touchi
 ## Non-goals
 
 - Changes to the web UI.
-- Parser support for receipt formats that only appear on photos (stage 2).
 - An engine for Linux (stage 3).
 - New Rust dependencies.
 
@@ -73,10 +72,10 @@ Rejected for the fiscal id: fuzzy de-duplication inside the import transaction (
 - Photos are a CLI feature for now. Through the web endpoint, a photo above the default 2 MB request limit is rejected as a 400 multipart error, not a 413, and the web UI has no photo handling. To be addressed with web support.
 - Only JPEG, PNG, HEIC and WebP are sniffed. Any other binary still falls through to the CSV branch and its "CSV file must be UTF-8" error.
 - The engine path is baked at build time. A binary moved away from the folder it was built in cannot find the engine and fails photo uploads with `Internal` naming that path. Rebuild in place, or add an override when deployment needs one.
-- At this stage only a clean image of a Euroopt receipt imports end to end. The text of the real samples is recognized correctly, but the parser does not know their receipt format yet (stage 2).
-- Vision confuses look-alike characters in the fiscal id (`0/O/D`, `1/B`, `8/B`). The id is the dedup key, so re-uploading the same photo can create a second receipt.
+- Anything printed between the document line and the first item (ads, greetings) lands in the first item's name.
+- A wrapped item name whose continuation line consists of digits alone is taken for an item code.
+- Keywords are matched literally apart from case: a doubled space or a Latin look-alike inside `ИТОГО К ОПЛАТЕ`, `Скидка`, or `УИ` is not normalized.
 
 ## Left for later
 
-- **Stage 2, recognition on real photos.** The first sample is a third receipt format: item code, price, quantity and total on one line, names wrapped over two lines, card payment printed as `БАНК.КАРТА`, separator dashes read as `-`. The parser needs rules for these, and a dedup that survives a misread fiscal id.
 - **Stage 3, Linux engine.** An executable with the same contract at the same path: Tesseract, or a wrapper around PaddleOCR.
