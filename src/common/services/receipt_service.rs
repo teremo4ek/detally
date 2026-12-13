@@ -15,38 +15,48 @@ use crate::common::state::AppState;
 
 const MULTIPLIERS: [&str; 5] = ["х", "Х", "x", "X", "*"];
 const CURRENCY: &str = "BYN";
+// baked at build time: the OCR engine lives in the project folder and is never looked up on PATH
+const OCR_PROGRAM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tools/detally-ocr/detally-ocr");
 
-fn extract_pdf_text(pdf: &[u8]) -> AppResult<String> {
-    let mut child = Command::new("pdftotext")
-        .args(["-layout", "-", "-"])
+fn run_text_extractor(program: &str, args: &[&str], input: &[u8]) -> AppResult<String> {
+    let mut child = Command::new(program)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| AppError::Internal(format!("cannot spawn pdftotext: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("cannot spawn {program}: {e}")))?;
 
-    // a broken pipe here means pdftotext rejected the input and exited early
+    // a broken pipe here means the program rejected the input and exited early
     child
         .stdin
         .take()
         .unwrap()
-        .write_all(pdf)
-        .map_err(|e| AppError::BadRequest(format!("pdftotext did not accept the file: {e}")))?;
+        .write_all(input)
+        .map_err(|e| AppError::BadRequest(format!("{program} did not accept the file: {e}")))?;
 
     let output = child
         .wait_with_output()
-        .map_err(|e| AppError::Internal(format!("pdftotext wait failed: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("{program} wait failed: {e}")))?;
 
     if !output.status.success() {
         return Err(AppError::BadRequest(format!(
-            "pdftotext failed ({}): {}",
+            "{program} failed ({}): {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
 
     String::from_utf8(output.stdout)
-        .map_err(|_| AppError::BadRequest("pdftotext output is not UTF-8".into()))
+        .map_err(|_| AppError::BadRequest(format!("{program} output is not UTF-8")))
+}
+
+fn extract_pdf_text(pdf: &[u8]) -> AppResult<String> {
+    run_text_extractor("pdftotext", &["-layout", "-", "-"], pdf)
+}
+
+pub fn extract_image_text(image: &[u8]) -> AppResult<String> {
+    run_text_extractor(OCR_PROGRAM, &[], image)
 }
 
 fn extract_html_text(html: &str) -> AppResult<String> {
@@ -697,6 +707,23 @@ fn starts_with_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.len() >= needle.len() && haystack[..needle.len()].eq_ignore_ascii_case(needle)
 }
 
+pub fn looks_like_image(data: &[u8]) -> bool {
+    data.starts_with(b"\xFF\xD8\xFF")
+        || data.starts_with(b"\x89PNG\r\n\x1A\n")
+        || (data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP".as_slice()))
+        || is_heif(data)
+}
+
+fn is_heif(data: &[u8]) -> bool {
+    if data.get(4..8) != Some(b"ftyp".as_slice()) {
+        return false;
+    }
+    // mif1/msf1 are HEIF files that carry no he* brand
+    data.get(8..12).is_some_and(|brand| {
+        brand.starts_with(b"he") || matches!(brand, b"mif1" | b"msf1")
+    })
+}
+
 pub async fn import_receipt(
     state: &AppState,
     user_id: Uuid,
@@ -876,6 +903,8 @@ mod tests {
     use crate::common::services::auth_service;
     use crate::common::services::expense_service;
     use rust_decimal::dec;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
 
     const RECEIPT_TEXT: &str = r#"                           ООО "ЕВРОТОРГ"
   ООО "ЕВРОТОРГ", МАГАЗИН "ЕВРООПТ", Г.МИНСК,
@@ -1147,6 +1176,15 @@ date,account,category,amount,currency,converted amount,currency,description
             .fetch_one(&state.pool)
             .await
             .unwrap()
+    }
+
+    fn temp_script(name: &str, body: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("detally_{name}_{}", Uuid::new_v4()));
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        path
     }
 
     #[test]
@@ -1875,5 +1913,94 @@ date,account,category,amount,currency,converted amount,currency,description
             .await
             .unwrap_err();
         assert!(matches!(err, AppError::BadRequest(_)));
+    }
+
+    #[test]
+    fn test_looks_like_image() {
+        for image in [
+            &b"\xFF\xD8\xFF\xE0\x00\x10JFIF"[..],
+            &b"\x89PNG\r\n\x1A\n\x00\x00"[..],
+            &b"RIFF\x24\x00\x00\x00WEBPVP8 "[..],
+            &b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00"[..],
+            &b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00"[..],
+        ] {
+            assert!(looks_like_image(image), "{image:?}");
+        }
+        for other in [
+            &b"%PDF-1.7"[..],
+            &b"<!DOCTYPE html>"[..],
+            &b"\xEF\xBB\xBFdate,account,category"[..],
+            &b"GIF89a"[..],
+            &b"RIFF\x24\x00\x00\x00WAVE"[..],
+            &b"RIFF"[..],
+            &b"\x00\x00\x00\x18ftypisom"[..],
+            &b""[..],
+        ] {
+            assert!(!looks_like_image(other), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn test_run_text_extractor_missing_program_is_internal() {
+        let program = "/nonexistent/detally-ocr";
+        let err = run_text_extractor(program, &[], b"image").unwrap_err();
+        let AppError::Internal(msg) = err else {
+            panic!("expected Internal, got {err:?}");
+        };
+        assert!(msg.contains(&format!("cannot spawn {program}")));
+    }
+
+    #[test]
+    fn test_run_text_extractor_failed_exit_is_bad_request() {
+        let script = temp_script(
+            "failing_ocr",
+            "cat > /dev/null\necho 'cannot decode image' >&2\nexit 2",
+        );
+        let err = run_text_extractor(script.to_str().unwrap(), &[], b"image").unwrap_err();
+        std::fs::remove_file(script).unwrap();
+        assert!(
+            matches!(err, AppError::BadRequest(ref msg) if msg.contains("cannot decode image")),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the built detally-ocr engine (macOS)"]
+    async fn live_ocr_photo_fixture_parses_and_imports() {
+        let image = include_bytes!("../../../tests/fixtures/check_photo.png");
+        let text = extract_image_text(image).unwrap();
+        let receipt = parse_receipt(&text).unwrap();
+        assert_eq!(receipt.items.len(), 4);
+        let sum: Decimal = receipt.items.iter().map(|i| i.total).sum();
+        assert_eq!(sum, dec!(11.51));
+        assert_eq!(receipt.date, NaiveDate::from_ymd_opt(2026, 11, 2).unwrap());
+        assert_eq!(receipt.account, Account::PaymentCard);
+        assert_eq!(receipt.fiscal_id, "0000000000000000000000A1");
+
+        let (state, user_id) = registered_state().await;
+        let report = import_receipt_text(&state, user_id, &text).await.unwrap();
+        assert_eq!(report.status, ReceiptStatus::Pending);
+        assert_eq!(report.item_count, 4);
+    }
+
+    #[test]
+    #[ignore = "needs the built detally-ocr engine (macOS)"]
+    fn live_ocr_blank_image_is_bad_request() {
+        let blank = include_bytes!("../../../tests/fixtures/blank.png");
+        let err = extract_image_text(blank).unwrap_err();
+        assert!(
+            matches!(err, AppError::BadRequest(ref msg) if msg.contains("no text recognized")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the built detally-ocr engine (macOS)"]
+    fn live_ocr_corrupt_image_is_bad_request() {
+        let err = extract_image_text(b"\xFF\xD8\xFF\xE0 not a jpeg").unwrap_err();
+        assert!(
+            matches!(err, AppError::BadRequest(ref msg) if msg.contains("cannot decode image")),
+            "{err:?}"
+        );
     }
 }
