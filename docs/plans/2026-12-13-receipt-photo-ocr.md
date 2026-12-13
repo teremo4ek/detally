@@ -24,7 +24,7 @@ Issue: teremo4ek/detally#48 · Branch: `feature/48-receipt-photo-ocr`
 
 ## Review Focus
 
-1. A portrait phone photo (pixels stored sideways, EXIF orientation 6) must come out as upright text. No fixture can be committed for it (the only sample is a real receipt), so it is a manual step in Task 1 on `check5.HEIC`.
+1. A portrait phone photo (pixels stored sideways, EXIF orientation 6) must come out as upright text → `live_ocr_photo_fixture_rotated_imports` (Task 2), plus the manual check in Task 1 Step 8 on `check5.HEIC`. The plan first said no fixture could be committed; the final review showed that a rotated fixture with a spliced-in EXIF tag is three commands away, so it was added.
 2. A photo with no readable text (blank, blurred, wrong crop) → `BadRequest` naming "no text recognized", nothing stored → `live_ocr_blank_image_is_bad_request` (Task 2), `test_import_bytes_image_ocr_error_writes_nothing` (Task 3).
 3. A corrupt or truncated image → `BadRequest` carrying the engine's message → `live_ocr_corrupt_image_is_bad_request` (Task 2).
 4. The engine is not built → `Internal` naming `tools/detally-ocr/detally-ocr`, so the user knows what to build → `test_run_text_extractor_missing_program_is_internal` (Task 2).
@@ -185,13 +185,15 @@ Expected for both: the header lines first and the date/time lines last, the item
 
 ```
 ПЛАТЕЖНЫЙ ДОКУМЕНТ
-Средство SYNERGETIC … (two lines)
-4623721671470 14.05 x1.000 14.05
-Скидка -5.06
-ИТОГО К ОПЛАТЕ 8.99
-БАНК.КАРТА 8.99
+<item name> … (two lines)
+<barcode> <price> x1.000 <total>
+Скидка -<discount>
+ИТОГО К ОПЛАТЕ <total>
+БАНК.КАРТА <total>
 УИ <24 hex digits>
 ```
+
+The placeholders stay placeholders: the real values belong to a real purchase.
 
 `check5.HEIC` is the orientation case: its pixels are stored sideways with EXIF orientation 6. Garbled, missing or out-of-order lines there mean the orientation is not passed to Vision. Look-alike digits in the `УИ` (`0`/`O`/`D`, `1`/`B`, `8`/`B`) are expected at this stage (stage 2).
 
@@ -367,7 +369,9 @@ Expected: PASS, all tests; the three `live_ocr_*` tests reported as ignored.
 - [ ] **Step 5: Run the live tests**
 
 Run: `cargo test --lib ocr -- --ignored`
-Expected: `3 passed`, including `live_ocr_photo_fixture_parses_and_imports`.
+Expected: `4 passed`: the three tests above plus `live_ocr_photo_fixture_rotated_imports`.
+
+`live_ocr_photo_fixture_rotated_imports` was added in the final review pass. It makes the same assertions as `live_ocr_photo_fixture_parses_and_imports` on `tests/fixtures/check_photo_rotated.jpg`: the rendered receipt turned 90° counter-clockwise, with a 36-byte EXIF segment (orientation 6) spliced in after the SOI, because ImageMagick cannot write the tag. It fails as soon as the engine stops passing the orientation to Vision.
 
 - [ ] **Step 6: Commit**
 
@@ -561,7 +565,7 @@ Run: `cargo test`
 Expected: PASS; the `live_ocr_*` tests reported as ignored.
 
 Run: `cargo test ocr -- --ignored`
-Expected: `5 passed` (3 unit, 1 CLI, 1 web).
+Expected: `6 passed` (4 unit, 1 CLI, 1 web).
 
 - [ ] **Step 8: Commit**
 
@@ -591,14 +595,14 @@ git commit -m "Document photo uploads in the CLI help and cover the live photo f
 
 - Architecture, the `import_bytes` bullet: order is now `%PDF-`, image magic (JPEG, PNG, HEIC, WebP), HTML, else Monefy CSV. Photo text comes from the OCR engine in `tools/detally-ocr/`, run by its project path.
 - Add the rule: project tooling stays inside the project folder. No system installs, nothing on `PATH` (`pdftotext` is the pre-existing exception).
-- Testing: the default run stubs the engine (closure injected into `import_bytes_with`); the real engine runs only in `live_ocr_*` tests — `cargo test ocr -- --ignored`, macOS with the engine built. Orientation handling is only checkable with a real portrait photo.
+- Testing: the default run stubs the engine (closure injected into `import_bytes_with`); the real engine runs only in `live_ocr_*` tests — `cargo test ocr -- --ignored`, macOS with the engine built. `check_photo_rotated.jpg` pins orientation handling.
 - Fixtures: `check_photo.png` is the `check.pdf` text rendered with ImageMagick, and why the PDF itself must not be rendered.
 - Gotchas: image sniff before the HTML check; Vision returns column fragments in arbitrary order and boxes for the upright image.
 
 - [ ] **Step 3: Verify**
 
 Run: `cargo clippy && cargo test && cargo test ocr -- --ignored`
-Expected: no clippy warnings; `cargo test` green with the `live_ocr_*` tests ignored; the live run `5 passed`.
+Expected: no clippy warnings; `cargo test` green with the `live_ocr_*` tests ignored; the live run `6 passed`.
 
 Run: `DATABASE_URL=sqlite:///tmp/detally_ocr_check.db cargo run -- cli`, then `upload tests/fixtures/check_photo.png`, `receipts`, the same upload again, `exit`
 Expected: "No matching expense for receipt 2026-11-02, 11.51 BYN — saved as pending…", a table with 4 items, then "Receipt already uploaded: 2026-11-02, 11.51 BYN (still pending)". Remove `/tmp/detally_ocr_check.db` afterwards.
@@ -614,4 +618,22 @@ git commit -m "Document receipt photo import"
 
 ## Progress
 
-Filled in as tasks complete.
+All five tasks are done on `feature/48-receipt-photo-ocr`.
+
+| Task | Commit  | Result                                                                                     |
+| ---- | ------- | ------------------------------------------------------------------------------------------ |
+| 1    | `5e7d251` | Engine built into `tools/detally-ocr/`, fixtures `check_photo.png` and `blank.png`           |
+| 2    | `db72649` | `looks_like_image`, `run_text_extractor`, `extract_image_text`, live OCR tests               |
+| 3    | `7f247e3` | Image branch in `import_bytes`, stubbed routing tests                                        |
+| 4    | `ea034cc` | CLI help text, live CLI and web tests                                                        |
+| 5    | `898d02f` | README, CLAUDE.md, design limits                                                             |
+
+Final review by a fresh reviewer over the whole branch: no critical findings. One fix pass:
+
+- Orientation handling now has a regression test: `tests/fixtures/check_photo_rotated.jpg` and `live_ocr_photo_fixture_rotated_imports`. The plan's claim that no fixture could be committed was wrong: a rotated image with a spliced-in EXIF tag works.
+- The engine contract states that an engine reads stdin to the end before writing more than a pipe buffer.
+- This plan no longer quotes lines from a real receipt.
+
+Final state: `cargo clippy` clean; `cargo test` green without the engine (195 unit, 57 integration); `cargo test ocr -- --ignored` 6 passed.
+
+Measured by the review, left for the next stages: Vision returns `×` (U+00D7) for the price multiplier at some image widths and `MULTIPLIERS` does not know it (stage 2); stdin is still written on the caller's thread, so the contract rule above is what keeps a chatty engine from deadlocking (stage 3, or a writer thread).

@@ -48,9 +48,9 @@ Rejected variants of the delivery:
 
 ## Decisions
 
-1. **Engine contract.** Executable at `tools/detally-ocr/detally-ocr`. Image bytes on stdin, recognized text lines on stdout (top to bottom, columns of one printed line joined by a space). Failure is a non-zero exit with a message on stderr: `2` cannot decode, `3` no text recognized, `4` recognition failed.
+1. **Engine contract.** Executable at `tools/detally-ocr/detally-ocr`. Image bytes on stdin, recognized text lines on stdout (top to bottom, columns of one printed line joined by a space). Failure is a non-zero exit with a message on stderr: `2` cannot decode, `3` no text recognized, `4` recognition failed. The engine reads stdin to the end before it writes more than a pipe buffer to stdout or stderr: the caller sends the whole image first and drains the pipes only after the engine exits.
 2. **Location.** The path is baked at build time from `CARGO_MANIFEST_DIR`, the way `include_bytes!` finds fixtures. The built binary is not committed.
-3. **Vision request.** Accurate level, language correction off (it rewrites product names, codes and the fiscal id), languages `ru-RU` and `en-US`, no minimum text height (small print on a long receipt is below the default cut-off). The image's EXIF orientation is passed to Vision, so boxes come back for the upright image.
+3. **Vision request.** Accurate level, language correction off (it rewrites product names, codes and the fiscal id), languages `ru-RU` and `en-US`, no minimum text height (small print on a long receipt is below the default cut-off). The image's EXIF orientation is passed to Vision, so boxes come back for the upright image. `tests/fixtures/check_photo_rotated.jpg` pins this.
 4. **Line assembly.** Vision returns column fragments in arbitrary order. The engine sorts them by vertical center and joins fragments whose centers are closer than half the smaller height, left to right.
 5. **Sniffing order** in `import_bytes`: `%PDF-` → image magic → HTML → CSV. The image check runs before the HTML check because `looks_like_html` scans the whole payload for `<pre`, which arbitrary image bytes could match.
 6. **Test strategy.** The default run stubs the engine (a closure injected into the import). The real engine runs only in `#[ignore]`d `live_ocr_*` tests: `cargo test ocr -- --ignored`.

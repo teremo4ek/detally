@@ -1983,6 +1983,22 @@ date,account,category,amount,currency,converted amount,currency,description
         assert_eq!(report.item_count, 4);
     }
 
+    #[tokio::test]
+    #[ignore = "needs the built detally-ocr engine (macOS)"]
+    async fn live_ocr_photo_fixture_rotated_imports() {
+        let image = include_bytes!("../../../tests/fixtures/check_photo_rotated.jpg");
+        let text = extract_image_text(image).unwrap();
+        let receipt = parse_receipt(&text).unwrap();
+        assert_eq!(receipt.items.len(), 4);
+        assert_eq!(receipt.total, dec!(11.51));
+        assert_eq!(receipt.fiscal_id, "0000000000000000000000A1");
+
+        let (state, user_id) = registered_state().await;
+        let report = import_receipt_text(&state, user_id, &text).await.unwrap();
+        assert_eq!(report.status, ReceiptStatus::Pending);
+        assert_eq!(report.item_count, 4);
+    }
+
     #[test]
     #[ignore = "needs the built detally-ocr engine (macOS)"]
     fn live_ocr_blank_image_is_bad_request() {

@@ -135,7 +135,7 @@ Photos (JPEG, PNG, HEIC, WebP) are read by an OCR engine that lives in the proje
 swiftc -O tools/detally-ocr/main.swift -o tools/detally-ocr/detally-ocr
 ```
 
-The engine has a neutral contract, so another OS can drop in its own executable at the same path without a change to the import pipeline: the image bytes go in on stdin, recognized text lines come out on stdout, and a failure is a non-zero exit with a message on stderr. A photo then goes through the same parser, matching, and pending logic as a PDF or HTML receipt, which means its text has to match one of the supported receipt formats. Recognition of real phone photos is work in progress: today only a clean image of a Euroopt receipt (`tests/fixtures/check_photo.png`) imports end to end. Without the built engine, uploading a photo fails with an error that names the path to build. Photos are a CLI feature for now: the CLI reads a photo straight from disk, while the web endpoint keeps the default 2 MB request limit and the web UI has no photo handling yet.
+The engine has a neutral contract, so another OS can drop in its own executable at the same path without a change to the import pipeline: the image bytes go in on stdin, recognized text lines come out on stdout, and a failure is a non-zero exit with a message on stderr. The engine has to read stdin to the end before it writes more than a pipe buffer to stdout or stderr, because the caller sends the whole image first and reads the two pipes only afterwards. A photo then goes through the same parser, matching, and pending logic as a PDF or HTML receipt, which means its text has to match one of the supported receipt formats. Recognition of real phone photos is work in progress: today only a clean image of a Euroopt receipt (`tests/fixtures/check_photo.png`) imports end to end. Without the built engine, uploading a photo fails with an error that names the path to build. Photos are a CLI feature for now: the CLI reads a photo straight from disk, while the web endpoint keeps the default 2 MB request limit and the web UI has no photo handling yet.
 
 Receipts **never create or modify transactions** — the CSV stays the single source of truth for balances and analytics. A receipt _enriches_ an existing expense:
 
@@ -300,7 +300,8 @@ tests/
 ├── fixtures/check2.pdf         # Euroopt receipt with per-item discounts
 ├── fixtures/check3.html        # Соседи receipt for tests
 ├── fixtures/check4.html        # Соседи receipt with a discount line
-└── fixtures/check_photo.png    # check.pdf text rendered as an image, for the OCR tests
+├── fixtures/check_photo.png    # check.pdf text rendered as an image, for the OCR tests
+└── fixtures/check_photo_rotated.jpg  # the same image stored sideways, EXIF orientation 6
 
 tools/
 └── detally-ocr/main.swift      # OCR engine for receipt photos (macOS Vision)
@@ -308,7 +309,7 @@ tools/
 
 ## Testing
 
-- **195 unit tests** — CSV and receipt parsing, receipt matching, analytics calculations, JWT generation/validation, password hashing, NBRB rate parsing, receipt photo sniffing and routing, CLI commands/session. Six more are live checks kept behind `#[ignore]` (see below)
+- **195 unit tests** — CSV and receipt parsing, receipt matching, analytics calculations, JWT generation/validation, password hashing, NBRB rate parsing, receipt photo sniffing and routing, CLI commands/session. Seven more are live checks kept behind `#[ignore]` (see below)
 - **57 integration tests** — 40 web flows via `tower::ServiceExt::oneshot`, 17 CLI flows by spawning the real binary (including data persistence across runs). Two more live OCR flows are kept behind `#[ignore]`
 
 ```sh
