@@ -56,6 +56,17 @@ Rejected variants of the delivery:
 6. **Test strategy.** The default run stubs the engine (a closure injected into the import). The real engine runs only in `#[ignore]`d `live_ocr_*` tests: `cargo test ocr -- --ignored`.
 7. **Web.** The UI is untouched. `/api/expenses/upload` accepts photos because the pipeline is shared.
 
+## Stage 2 — recognition on real photos
+
+The first real samples are two photos of one receipt (`tests/fixtures/check5.HEIC`, `check6.jpg`, gitignored). They show a third layout, and they expose the weakness of the dedup key: OCR misreads the printed `УИ` in look-alike characters, differently in each photo.
+
+8. **Price line with the item code.** The grammar stays `price [sep] qty total`; a line may start with the item's code. The leading token is a code only when it is all digits and the rest of the line is a price line, so an integer price (`5 x2 10`) stays codeless. `×` (U+00D7) is a multiplier too.
+9. **Names.** `Idle` collects the plain lines since the last boundary. A price line that carries a code takes all of them as the name, joined by one space; a codeless one keeps taking only the line above it, because Соседи prints a rule and a column header above the first name. A document line (a standalone `док` in any case: `N док. 00001`, `Nº ДОК. 161510`) ends the header. Lines without a letter or digit (separator dashes read as `-`) are skipped.
+10. **Payment and total line.** Card when the text says `картой`, or when a line says `банккарта` once spaces and `.,;:-` are dropped (`БАНК.КАРТА`). A bare `карт` would misclassify the cash receipts that carry Euroopt's `Карта "Еплюс"` block. `ИТОГО К ОПЛАТЕ` is matched without case, because Vision returned `иТоГО К ОПЛАТЕ` for the same printed line in another image geometry.
+11. **Fiscal id from the QR code.** The engine decodes QR codes and prints each payload as a `QR <payload>` line after the text. A payload of 16–40 ASCII letters and digits is the fiscal id; anything else (a link, a promo code) falls back to the printed line.
+
+Rejected for the fiscal id: fuzzy de-duplication inside the import transaction (a second path next to the unique index, and it still fails on garbled ids) and normalizing look-alike characters (cannot tell a real `0` from a misread `D`, and merges different ids). Rejected for the layout: store-specific parsers (no reliable store marker after OCR, and they duplicate the date, total and discount logic).
+
 ## Known limits
 
 - OCR takes 1–3 s per photo and runs synchronously, like `pdftotext`.
