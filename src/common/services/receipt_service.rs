@@ -742,7 +742,7 @@ pub async fn import_html(
     import_receipt_text(state, user_id, &text).await
 }
 
-async fn import_receipt_text(
+pub(crate) async fn import_receipt_text(
     state: &AppState,
     user_id: Uuid,
     text: &str,
