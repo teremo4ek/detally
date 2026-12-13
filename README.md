@@ -20,6 +20,7 @@ Personal spending control with maximum detail. CSV exports from [Monefy](https:/
 - **Logging:** tracing + tracing-subscriber
 - **Configuration:** dotenvy
 - **Storage:** SQLite via sqlx 0.8 (runtime queries, embedded migrations)
+- **Receipt photos:** an OCR engine in `tools/detally-ocr/` (macOS Vision, Swift) run as an external process behind a neutral contract — no Rust dependency
 
 ## Endpoints
 
@@ -34,15 +35,15 @@ There is no registration endpoint: accounts are created in the CLI (see [CLI Mod
 
 ### Protected (require `Authorization: Bearer <token>`)
 
-| Method   | Path                         | Description                                           |
-| -------- | ---------------------------- | ----------------------------------------------------- |
-| `POST`   | `/api/expenses/upload`       | Upload a Monefy CSV file or a receipt (PDF or HTML)   |
-| `POST`   | `/api/receipts/url`          | Import a receipt (PDF or HTML) from a URL             |
-| `GET`    | `/api/expenses`              | List expenses with filters and pagination             |
-| `PUT`    | `/api/expenses/{id}`         | Edit an expense                                       |
-| `DELETE` | `/api/expenses/{id}`         | Delete an expense                                     |
-| `GET`    | `/api/expenses/{id}/receipt` | Receipt line items attached to an expense             |
-| `GET`    | `/api/receipts/pending`      | Receipts stored but not yet matched to an expense     |
+| Method   | Path                         | Description                                                 |
+| -------- | ---------------------------- | ----------------------------------------------------------- |
+| `POST`   | `/api/expenses/upload`       | Upload a Monefy CSV file or a receipt (PDF, HTML, or photo) |
+| `POST`   | `/api/receipts/url`          | Import a receipt (PDF, HTML, or photo) from a URL           |
+| `GET`    | `/api/expenses`              | List expenses with filters and pagination                   |
+| `PUT`    | `/api/expenses/{id}`         | Edit an expense                                             |
+| `DELETE` | `/api/expenses/{id}`         | Delete an expense                                           |
+| `GET`    | `/api/expenses/{id}/receipt` | Receipt line items attached to an expense                   |
+| `GET`    | `/api/receipts/pending`      | Receipts stored but not yet matched to an expense           |
 
 ### Analytics (require `Authorization: Bearer <token>`)
 
@@ -126,7 +127,15 @@ CSV upload response (`201 Created`):
 
 ## Receipts
 
-`upload` also accepts store receipts (Euroopt, Соседи) as PDF files or HTML pages, sent as a file or fetched from a URL (`POST /api/receipts/url`, CLI `upload <url>` — `http`/`https` only, 2 MiB max, private-network addresses rejected). PDFs need a text layer (no OCR) and `pdftotext` from poppler on `PATH`.
+`upload` also accepts store receipts (Euroopt, Соседи) as PDF files, HTML pages, or photos, sent as a file or fetched from a URL (`POST /api/receipts/url`, CLI `upload <url>` — `http`/`https` only, 2 MiB max, private-network addresses rejected). PDFs need a text layer (no OCR) and `pdftotext` from poppler on `PATH`.
+
+Photos (JPEG, PNG, HEIC, WebP) are read by an OCR engine that lives in the project folder: nothing is installed system-wide and nothing is looked up on `PATH`. Build it once on macOS (needs Xcode or its command line tools):
+
+```sh
+swiftc -O tools/detally-ocr/main.swift -o tools/detally-ocr/detally-ocr
+```
+
+The engine has a neutral contract, so another OS can drop in its own executable at the same path without a change to the import pipeline: the image bytes go in on stdin, recognized text lines come out on stdout, and a failure is a non-zero exit with a message on stderr. A photo then goes through the same parser, matching, and pending logic as a PDF or HTML receipt, which means its text has to match one of the supported receipt formats. Recognition of real phone photos is work in progress: today only a clean image of a Euroopt receipt (`tests/fixtures/check_photo.png`) imports end to end. Without the built engine, uploading a photo fails with an error that names the path to build. Photos are a CLI feature for now: the CLI reads a photo straight from disk, while the web endpoint keeps the default 2 MB request limit and the web UI has no photo handling yet.
 
 Receipts **never create or modify transactions** — the CSV stays the single source of truth for balances and analytics. A receipt _enriches_ an existing expense:
 
@@ -184,6 +193,11 @@ curl -X POST http://localhost:3000/api/expenses/upload \
   -H "Authorization: Bearer <token>" \
   -F "file=@receipt.pdf"
 
+# Upload a receipt photo — same endpoint
+curl -X POST http://localhost:3000/api/expenses/upload \
+  -H "Authorization: Bearer <token>" \
+  -F "file=@receipt.jpg"
+
 # Import a receipt from a URL
 curl -X POST http://localhost:3000/api/receipts/url \
   -H "Authorization: Bearer <token>" \
@@ -225,7 +239,7 @@ On start, pick `Login` or `Register` — registration is CLI-only.
 
 | Command                                | Description                                                               |
 | -------------------------------------- | ------------------------------------------------------------------------- |
-| `upload <path\|url>`                    | Import a Monefy CSV or a receipt (PDF or HTML file, or URL)               |
+| `upload <path\|url>`                    | Import a Monefy CSV or a receipt (PDF or HTML file, photo, or URL)        |
 | `stats`                                | Overview: summary + category breakdown                                    |
 | `stats summary / category / account`   | Single view                                                               |
 | `stats timeline [day\|week\|month\|year]` | Spending over time (defaults to month)                                    |
@@ -285,17 +299,22 @@ tests/
 ├── fixtures/check.pdf          # Euroopt receipt for tests
 ├── fixtures/check2.pdf         # Euroopt receipt with per-item discounts
 ├── fixtures/check3.html        # Соседи receipt for tests
-└── fixtures/check4.html        # Соседи receipt with a discount line
+├── fixtures/check4.html        # Соседи receipt with a discount line
+└── fixtures/check_photo.png    # check.pdf text rendered as an image, for the OCR tests
+
+tools/
+└── detally-ocr/main.swift      # OCR engine for receipt photos (macOS Vision)
 ```
 
 ## Testing
 
-- **190 unit tests** — CSV and receipt parsing, receipt matching, analytics calculations, JWT generation/validation, password hashing, NBRB rate parsing, CLI commands/session. Three more are live NBRB checks kept behind `#[ignore]` (see below)
-- **57 integration tests** — 40 web flows via `tower::ServiceExt::oneshot`, 17 CLI flows by spawning the real binary (including data persistence across runs)
+- **195 unit tests** — CSV and receipt parsing, receipt matching, analytics calculations, JWT generation/validation, password hashing, NBRB rate parsing, receipt photo sniffing and routing, CLI commands/session. Six more are live checks kept behind `#[ignore]` (see below)
+- **57 integration tests** — 40 web flows via `tower::ServiceExt::oneshot`, 17 CLI flows by spawning the real binary (including data persistence across runs). Two more live OCR flows are kept behind `#[ignore]`
 
 ```sh
-cargo test                            # run all tests (offline)
+cargo test                            # run all tests (offline, no OCR engine needed)
 cargo test --lib nbrb -- --ignored    # live NBRB API check (needs network)
+cargo test ocr -- --ignored           # live OCR check (needs the built engine, macOS)
 cargo test -- --test-threads=1        # sequential (useful for shared state)
 ```
 

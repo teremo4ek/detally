@@ -7,6 +7,7 @@ Guidance for Claude Code: only what the code and `README.md` don't already say �
 - Build: `cargo build`; lint: `cargo clippy`; test all: `cargo test`
 - Narrow a run: unit only `--lib`, integration only `--tests`, one file `--test <file>`, one test by substring `cargo test <name>`
 - Run server: `cargo run`; run CLI: `cargo run -- cli`
+- OCR engine for receipt photos (macOS, optional): `swiftc -O tools/detally-ocr/main.swift -o tools/detally-ocr/detally-ocr` — only `live_ocr_*` tests and photo uploads need it
 
 Always run `cargo clippy` and `cargo test` before reporting work as done.
 
@@ -34,7 +35,8 @@ Always run `cargo clippy` and `cargo test` before reporting work as done.
 
 - Errors go through `AppError` (`src/common/error.rs`): add new variants there, never return raw library errors from handlers
 - Registration is CLI-only by design — a 404-guard test pins the absence of a web register endpoint
-- Every import (web upload, URL import, CLI `upload`) goes through `expense_service::import_bytes`, which sniffs content in a fixed order: `%PDF-`, then HTML, else Monefy CSV. Keep it dependency-free: PDF text comes from external `pdftotext`, HTML `<pre>` extraction is hand-rolled
+- Every import (web upload, URL import, CLI `upload`) goes through `expense_service::import_bytes`, which sniffs content in a fixed order: `%PDF-`, then image magic (JPEG, PNG, HEIC, WebP), then HTML, else Monefy CSV. Keep it dependency-free: PDF text comes from external `pdftotext`, HTML `<pre>` extraction is hand-rolled, photo text from the OCR engine. All three end in `receipt_service::import_receipt_text`
+- Receipt photos are read by the OCR engine at `tools/detally-ocr/detally-ocr` (Swift + macOS Vision). Project tooling stays inside the project folder: no system installs, nothing on `PATH` — the path is baked at build time from `CARGO_MANIFEST_DIR` (`OCR_PROGRAM`); `pdftotext` is the pre-existing exception, not a template. The engine contract is neutral (image on stdin, text lines on stdout, failure = non-zero exit + stderr), so another OS drops its own executable at the same path — keep platform-specific code out of Rust
 - `helpers::http::fetch_bytes` follows redirects by hand because the shared HTTP client has auto-redirects off — every hop must re-pass the private-address check
 - `usd_conversion::convert_to_usd` must stay outside transactions: it awaits NBRB over HTTP, and a SQLite write tx held across that deadlocks concurrent uploads. The web `summary` handler runs it on every request (known tradeoff, see `docs/code-review-findings.md`); CLI `stats` is read-only and never converts
 - Web UI lives in `static/` and is embedded into the binary with `include_str!` — a change needs a rebuild, not just a refresh. No bundler: `package.json` only carries `@playwright/test` (browser setup: `docs/playwright-browsers.md`)
@@ -45,7 +47,9 @@ Always run `cargo clippy` and `cargo test` before reporting work as done.
 - Stay offline: `import_csv` alone never converts, so USD assertions need seeded `nbrb_rates` (`common::seed_fixture_rates` / `seed_rate` in `tests/common/mod.rs`; in-crate `usd_conversion::seed_usd_rates` / `seed_usd_rate`) or a fetcher injected into `usd_conversion::convert`. CLI tests open the temp DB with `db::connect` before spawning
 - `cargo test` is fully offline. The live tests in `helpers/nbrb.rs` are `#[ignore]`d — run them with `cargo test --lib nbrb -- --ignored` when touching NBRB code or when BYN stops converting. Their failure is the API or network (ECONNRESET happens), not a regression. The stubbed tests replay recorded responses, so only the live run detects an NBRB API change
 - CLI tests spawn the real binary with a unique temp DB each (`Command::env("DATABASE_URL", …)`) — safe because dotenvy never overrides preset vars
-- Fixtures in `tests/fixtures/`: fixture УИs (`…A1`–`…A4`) differ from the УИs embedded in unit-test consts, so DB tests never collide on `(user_id, fiscal_id)`. Anything that uploads `check.pdf`/`check2.pdf` needs `pdftotext` on PATH; HTML receipt tests and URL tests (validation only) need neither `pdftotext` nor network
+- The default run never needs the OCR engine: tests inject a stub closure into the private `expense_service::import_bytes_with` (same seam as `convert_to_usd` → `convert`). The real engine runs only in `live_ocr_*` tests — `cargo test ocr -- --ignored` (macOS, engine built). EXIF orientation can only be checked with a real portrait photo, and real receipts can't be committed (personal data, public repo): `check5.HEIC`/`check6.jpg` in `tests/fixtures` are gitignored local samples
+- Fixtures in `tests/fixtures/`: fixture УИs (`…A1`–`…A4`) differ from the УИs embedded in unit-test consts, so DB tests never collide on `(user_id, fiscal_id)`. Anything that uploads `check.pdf`/`check2.pdf` needs `pdftotext` on PATH; `check_photo.png`/`blank.png` need the built OCR engine; HTML receipt tests and URL tests (validation only) need neither
+- `check_photo.png` is the `check.pdf` text rendered by ImageMagick, not the PDF rendered: at the PDF's tight line spacing Vision merges each item name with its price line. Regenerate with `pdftotext -layout tests/fixtures/check.pdf - | sed 's/[[:space:]]*$//' | magick -background white -fill black -font /System/Library/Fonts/Menlo.ttc -pointsize 28 -interline-spacing 12 label:@- -bordercolor white -border 40 tests/fixtures/check_photo.png` (the brew ImageMagick has no font list, hence the font file)
 
 # Debug Mode
 
@@ -75,4 +79,7 @@ Always run `cargo clippy` and `cargo test` before reporting work as done.
 - Price multipliers: Cyrillic `х`/`Х` or Latin `x`/`X`, Соседи `*` — strip via `strip_prefix`, never byte slicing (`&s[1..]` panics on 2-byte Cyrillic)
 - Card-payment detection is case-insensitive `contains("картой")`
 - HTML: `looks_like_html` matches a leading `<!doctype`/`<html` or a `<pre` + delimiter byte anywhere — the delimiter rule keeps `<premium` in CSV text out of the HTML branch. Lowercase tags with `to_ascii_lowercase` (byte offsets preserved; Unicode `to_lowercase` can change length); `<` opens a tag only before an ASCII letter/`/`/`!`; the tag-end scan skips `>` inside quoted attributes
-- `pdftotext` and argon2 run synchronously in async handlers (accepted tradeoff); broken stdin pipe → BadRequest, missing poppler → Internal
+- Images must be sniffed before HTML: `looks_like_html` scans the whole payload for `<pre`, which arbitrary image bytes can match
+- Vision returns one fragment per column in arbitrary order: the engine sorts by vertical center, joins fragments into a line, then sorts left to right. Boxes come back for the upright image only when the EXIF orientation is passed to `VNImageRequestHandler` — a portrait phone photo is stored sideways
+- Vision runs with `usesLanguageCorrection` off (it rewrites product names, codes, УИ) and still confuses look-alike characters in УИ (`0/O/D`, `1/B`, `8/B`), which is the dedup key
+- `pdftotext`, the OCR engine and argon2 run synchronously in async handlers (accepted tradeoff). Both text extractors go through `run_text_extractor`: broken stdin pipe → BadRequest, missing program → Internal

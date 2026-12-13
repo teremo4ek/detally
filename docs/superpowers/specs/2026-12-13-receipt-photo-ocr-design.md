@@ -48,7 +48,7 @@ Rejected variants of the delivery:
 
 ## Decisions
 
-1. **Engine contract.** Executable at `tools/detally-ocr/detally-ocr`. Image bytes on stdin, recognized text lines on stdout (top to bottom, columns of one printed line joined by a space). Failure is a non-zero exit with a message on stderr: `2` cannot decode, `3` no text recognized.
+1. **Engine contract.** Executable at `tools/detally-ocr/detally-ocr`. Image bytes on stdin, recognized text lines on stdout (top to bottom, columns of one printed line joined by a space). Failure is a non-zero exit with a message on stderr: `2` cannot decode, `3` no text recognized, `4` recognition failed.
 2. **Location.** The path is baked at build time from `CARGO_MANIFEST_DIR`, the way `include_bytes!` finds fixtures. The built binary is not committed.
 3. **Vision request.** Accurate level, language correction off (it rewrites product names, codes and the fiscal id), languages `ru-RU` and `en-US`, no minimum text height (small print on a long receipt is below the default cut-off). The image's EXIF orientation is passed to Vision, so boxes come back for the upright image.
 4. **Line assembly.** Vision returns column fragments in arbitrary order. The engine sorts them by vertical center and joins fragments whose centers are closer than half the smaller height, left to right.
@@ -59,8 +59,10 @@ Rejected variants of the delivery:
 ## Known limits
 
 - OCR takes 1–3 s per photo and runs synchronously, like `pdftotext`.
-- Through the web endpoint, photos above axum's default 2 MB body limit are rejected. To be addressed with web support.
+- Photos are a CLI feature for now. Through the web endpoint, a photo above the default 2 MB request limit is rejected as a 400 multipart error, not a 413, and the web UI has no photo handling. To be addressed with web support.
 - Only JPEG, PNG, HEIC and WebP are sniffed. Any other binary still falls through to the CSV branch and its "CSV file must be UTF-8" error.
+- The engine path is baked at build time. A binary moved away from the folder it was built in cannot find the engine and fails photo uploads with `Internal` naming that path. Rebuild in place, or add an override when deployment needs one.
+- At this stage only a clean image of a Euroopt receipt imports end to end. The text of the real samples is recognized correctly, but the parser does not know their receipt format yet (stage 2).
 - Vision confuses look-alike characters in the fiscal id (`0/O/D`, `1/B`, `8/B`). The id is the dedup key, so re-uploading the same photo can create a second receipt.
 
 ## Left for later
