@@ -14,6 +14,7 @@ use crate::common::models::Account;
 use crate::common::state::AppState;
 
 const MULTIPLIERS: [&str; 6] = ["х", "Х", "x", "X", "*", "×"];
+const QR_PREFIX: &str = "QR ";
 const DOCUMENT_LABEL: &str = "док";
 const TOTAL_LABEL: &str = "итого к оплате";
 const CARD_LINE_LABEL: &str = "банккарта";
@@ -478,15 +479,26 @@ fn find_receipt_date(text: &str) -> Option<NaiveDate> {
     first_plain
 }
 
+fn is_qr_fiscal_id(payload: &str) -> bool {
+    (16..=40).contains(&payload.len()) && payload.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 fn find_receipt_uid(text: &str) -> Option<String> {
-    text.lines().find_map(|line| {
-        let trimmed = line.trim();
-        trimmed
-            .strip_prefix("УИ:")
-            .or_else(|| trimmed.strip_prefix("УИ "))
-            .map(|rest| rest.trim().to_string())
-            .filter(|id| !id.is_empty())
-    })
+    text.lines()
+        .find_map(|line| {
+            let payload = line.trim().strip_prefix(QR_PREFIX)?.trim();
+            is_qr_fiscal_id(payload).then(|| payload.to_string())
+        })
+        .or_else(|| {
+            text.lines().find_map(|line| {
+                let trimmed = line.trim();
+                trimmed
+                    .strip_prefix("УИ:")
+                    .or_else(|| trimmed.strip_prefix("УИ "))
+                    .map(|rest| rest.trim().to_string())
+                    .filter(|id| !id.is_empty())
+            })
+        })
 }
 
 enum AttachOutcome {
@@ -1531,6 +1543,57 @@ date,account,category,amount,currency,converted amount,currency,description
     }
 
     #[test]
+    fn test_find_receipt_uid_prefers_qr_payload() {
+        let text = "УИ O00OOOOOOOOOOOOOOOOOOOOOA5\nQR 0000000000000000000000A5\n";
+        assert_eq!(
+            find_receipt_uid(text).as_deref(),
+            Some("0000000000000000000000A5")
+        );
+    }
+
+    #[test]
+    fn test_find_receipt_uid_rejects_qr_payload_that_is_not_an_id() {
+        for payload in [
+            "https://example.invalid/check",
+            "PROMO2026",
+            "0000 0000 0000 0000",
+        ] {
+            let text = format!("УИ 0000000000000000000000A5\nQR {payload}\n");
+            assert_eq!(
+                find_receipt_uid(&text).as_deref(),
+                Some("0000000000000000000000A5"),
+                "{payload}"
+            );
+        }
+        let too_long = format!("QR {}\n", "A".repeat(41));
+        assert_eq!(find_receipt_uid(&too_long), None);
+    }
+
+    #[test]
+    fn test_find_receipt_uid_qr_without_printed_id() {
+        let text = "ЧЕК: 1.1.58\nQR 0000000000000000000000A5\n";
+        assert_eq!(
+            find_receipt_uid(text).as_deref(),
+            Some("0000000000000000000000A5")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_import_receipt_text_misread_uid_dedups_by_qr() {
+        let (state, user_id) = registered_state().await;
+        let text = format!("{MULTILINE_RECEIPT_TEXT}QR 0000000000000000000000A5");
+        let misread = text.replace(
+            "УИ 0000000000000000000000A5",
+            "УИ O00OOOOOOOOOOOOOOOOOOOOOA5",
+        );
+        let first = import_receipt_text(&state, user_id, &text).await.unwrap();
+        let second = import_receipt_text(&state, user_id, &misread).await.unwrap();
+        assert_eq!(first.status, ReceiptStatus::Pending);
+        assert_eq!(second.status, ReceiptStatus::Duplicate);
+        assert_eq!(count_receipts(&state).await, 1);
+    }
+
+    #[test]
     fn test_parse_discount_line_label_variants() {
         assert_eq!(parse_discount_line("Скидка -0.06"), Some(dec!(-0.06)));
         assert_eq!(parse_discount_line("Скидка= 0.45"), Some(dec!(-0.45)));
@@ -2146,6 +2209,33 @@ date,account,category,amount,currency,converted amount,currency,description
         let report = import_receipt_text(&state, user_id, &text).await.unwrap();
         assert_eq!(report.status, ReceiptStatus::Pending);
         assert_eq!(report.item_count, 4);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the built detally-ocr engine (macOS)"]
+    async fn live_ocr_multiline_photo_parses_and_imports() {
+        let image = include_bytes!("../../../tests/fixtures/multiline_photo.png");
+        let text = extract_image_text(image).unwrap();
+        assert_eq!(text.lines().last(), Some("QR 0000000000000000000000A5"));
+        let receipt = parse_receipt(&text).unwrap();
+        assert_eq!(receipt.items.len(), 2);
+        assert_eq!(receipt.items[0].code, "4620000000001");
+        assert!(receipt.items[0]
+            .name
+            .starts_with("Паста зубная мятная, отбеливающая,"));
+        assert!(receipt.items[0].name.ends_with("75 мл"));
+        assert_eq!(receipt.items[0].total, dec!(2.70));
+        assert_eq!(receipt.items[1].quantity, dec!(2.000));
+        let sum: Decimal = receipt.items.iter().map(|i| i.total).sum();
+        assert_eq!(sum, dec!(17.10));
+        assert_eq!(receipt.date, NaiveDate::from_ymd_opt(2026, 12, 5).unwrap());
+        assert_eq!(receipt.account, Account::PaymentCard);
+        assert_eq!(receipt.fiscal_id, "0000000000000000000000A5");
+
+        let (state, user_id) = registered_state().await;
+        let report = import_receipt_text(&state, user_id, &text).await.unwrap();
+        assert_eq!(report.status, ReceiptStatus::Pending);
+        assert_eq!(report.item_count, 2);
     }
 
     #[test]

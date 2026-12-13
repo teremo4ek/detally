@@ -33,9 +33,12 @@ request.recognitionLanguages = ["ru-RU", "en-US"]
 // small print on a long receipt shot from a distance is below the default 1/32 cut-off
 request.minimumTextHeight = 0
 
+let barcodes = VNDetectBarcodesRequest()
+barcodes.symbologies = [.qr]
+
 let handler = VNImageRequestHandler(cgImage: image, orientation: orientation, options: [:])
 do {
-    try handler.perform([request])
+    try handler.perform([request, barcodes])
 } catch {
     fail(4, "recognition failed: \(error)")
 }
@@ -65,4 +68,9 @@ if rows.isEmpty {
 
 for row in rows {
     print(row.sorted { $0.x < $1.x }.map(\.text).joined(separator: " "))
+}
+// skip multi-line payloads so a promo QR cannot inject arbitrary lines into stdout
+for payload in (barcodes.results ?? []).compactMap(\.payloadStringValue)
+where !payload.contains(where: \.isNewline) {
+    print("QR \(payload)")
 }
