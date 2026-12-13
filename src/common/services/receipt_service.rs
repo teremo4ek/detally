@@ -971,8 +971,9 @@ mod tests {
     use crate::common::services::auth_service;
     use crate::common::services::expense_service;
     use rust_decimal::dec;
+    use std::ffi::OsStr;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     const RECEIPT_TEXT: &str = r#"                           ООО "ЕВРОТОРГ"
   ООО "ЕВРОТОРГ", МАГАЗИН "ЕВРООПТ", Г.МИНСК,
@@ -2257,5 +2258,43 @@ date,account,category,amount,currency,converted amount,currency,description
             matches!(err, AppError::BadRequest(ref msg) if msg.contains("cannot decode image")),
             "{err:?}"
         );
+    }
+
+    #[test]
+    #[ignore = "needs the built detally-ocr engine (macOS) and the gitignored real photos"]
+    fn live_ocr_real_photos_parse() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut photos: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file() && path.file_name().is_some_and(is_real_photo_name))
+            .collect();
+        photos.sort();
+        let mut failures = Vec::new();
+        for path in photos {
+            let bytes = std::fs::read(&path).unwrap();
+            if !looks_like_image(&bytes) {
+                continue;
+            }
+            let name = path.file_name().unwrap().to_string_lossy();
+            match extract_image_text(&bytes).and_then(|text| parse_receipt(&text)) {
+                Ok(receipt) => println!(
+                    "{name}: {} items, total {}, date {}, id {}",
+                    receipt.items.len(),
+                    receipt.total,
+                    receipt.date,
+                    receipt.fiscal_id
+                ),
+                Err(e) => failures.push(format!("{name}: {e}")),
+            }
+        }
+        assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+    }
+
+    fn is_real_photo_name(name: &OsStr) -> bool {
+        name.to_str()
+            .and_then(|name| name.strip_prefix("check"))
+            .and_then(|rest| rest.split('.').next())
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
     }
 }
