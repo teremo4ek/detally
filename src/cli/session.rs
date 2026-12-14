@@ -29,7 +29,7 @@ pub(crate) async fn run(io: &mut dyn LineIo, state: AppState) -> AppResult<()> {
         }
         io.add_history(&line);
 
-        let command = match commands::parse_command(&line) {
+        let command = match commands::parse_command(&line, chrono::Local::now().date_naive()) {
             Ok(command) => command,
             Err(e) => {
                 write_error(io, &e)?;
