@@ -1,8 +1,12 @@
+use std::collections::HashMap;
+use std::iter::Peekable;
+use std::str::SplitWhitespace;
+
 use chrono::NaiveDate;
 use uuid::Uuid;
 
 use crate::common::error::{AppError, AppResult};
-use crate::common::models::ReceiptStatus;
+use crate::common::models::{Expense, ReceiptStatus};
 use crate::common::services::analytics_service::{AmountKind, GroupBy};
 use crate::common::services::expense_service::{self, UploadOutcome};
 use crate::common::services::{analytics_service, receipt_service};
@@ -18,6 +22,12 @@ pub enum Command {
     Stats {
         view: Option<StatsView>,
         kind: AmountKind,
+        from: Option<NaiveDate>,
+        to: Option<NaiveDate>,
+    },
+    Items {
+        top: Option<usize>,
+        find: Option<String>,
         from: Option<NaiveDate>,
         to: Option<NaiveDate>,
     },
@@ -41,7 +51,7 @@ pub enum Outcome {
     Exit,
 }
 
-pub fn parse_command(line: &str) -> AppResult<Command> {
+pub fn parse_command(line: &str, today: NaiveDate) -> AppResult<Command> {
     let line = line.trim();
     if line.is_empty() {
         return Err(AppError::BadRequest("empty command".into()));
@@ -61,7 +71,8 @@ pub fn parse_command(line: &str) -> AppResult<Command> {
                 path: rest.to_string(),
             })
         }
-        "stats" => parse_stats(rest),
+        "stats" => parse_stats(rest, today),
+        "items" => parse_items(rest, today),
         "receipts" => Ok(Command::Receipts),
         "unconverted" => Ok(Command::Unconverted),
         "help" => Ok(Command::Help),
@@ -72,14 +83,16 @@ pub fn parse_command(line: &str) -> AppResult<Command> {
     }
 }
 
-fn parse_stats(rest: &str) -> AppResult<Command> {
+fn parse_stats(rest: &str, today: NaiveDate) -> AppResult<Command> {
     let mut view: Option<StatsView> = None;
     let mut kind: Option<AmountKind> = None;
-    let mut from: Option<NaiveDate> = None;
-    let mut to: Option<NaiveDate> = None;
+    let mut dates = DateRange::default();
 
     let mut tokens = rest.split_whitespace().peekable();
     while let Some(token) = tokens.next() {
+        if dates.accept(&mut tokens, token)? {
+            continue;
+        }
         match token {
             "summary" | "category" | "account" => {
                 if view.is_some() {
@@ -104,37 +117,11 @@ fn parse_stats(rest: &str) -> AppResult<Command> {
                 };
                 view = Some(StatsView::Timeline { group_by });
             }
-            "day" | "week" | "month" | "year" => {
-                return Err(AppError::BadRequest(format!(
-                    "'{token}' is only valid right after 'timeline'"
-                )));
-            }
             "native" => {
                 if kind.is_some() {
                     return Err(AppError::BadRequest("duplicate 'native'".into()));
                 }
                 kind = Some(AmountKind::Native);
-            }
-            "from" | "to" => {
-                let value = tokens.next().ok_or_else(|| {
-                    AppError::BadRequest(format!("'{token}' requires a date YYYY-MM-DD"))
-                })?;
-                let date = NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| {
-                    AppError::BadRequest(format!(
-                        "invalid date '{value}', expected format YYYY-MM-DD"
-                    ))
-                })?;
-                if token == "from" {
-                    if from.is_some() {
-                        return Err(AppError::BadRequest("duplicate 'from'".into()));
-                    }
-                    from = Some(date);
-                } else {
-                    if to.is_some() {
-                        return Err(AppError::BadRequest("duplicate 'to'".into()));
-                    }
-                    to = Some(date);
-                }
             }
             other => {
                 return Err(AppError::BadRequest(format!(
@@ -144,11 +131,164 @@ fn parse_stats(rest: &str) -> AppResult<Command> {
         }
     }
 
+    let (from, to) = dates.finish(today)?;
+
     Ok(Command::Stats {
         view,
         kind: kind.unwrap_or(AmountKind::Usd),
         from,
         to,
+    })
+}
+
+const DEFAULT_TOP: usize = 10;
+
+fn parse_items(rest: &str, today: NaiveDate) -> AppResult<Command> {
+    let (options, find) = match split_find(rest) {
+        Some((_, "")) => {
+            return Err(AppError::BadRequest("'find' requires text".into()));
+        }
+        Some((options, text)) => (options, Some(text.to_string())),
+        None => (rest, None),
+    };
+
+    let mut dates = DateRange::default();
+    let mut limit = DEFAULT_TOP;
+    let mut rank = false;
+    let mut tokens = options.split_whitespace().peekable();
+    while let Some(token) = tokens.next() {
+        if dates.accept(&mut tokens, token)? {
+            continue;
+        }
+        if token != "top" {
+            return Err(AppError::BadRequest(format!(
+                "unknown items option '{token}'"
+            )));
+        }
+        if rank {
+            return Err(AppError::BadRequest("duplicate 'top'".into()));
+        }
+        rank = true;
+        if let Some(next) = tokens.next_if(|next| next.bytes().all(|b| b.is_ascii_digit())) {
+            limit = next
+                .parse::<usize>()
+                .ok()
+                .filter(|limit| *limit > 0)
+                .ok_or_else(|| {
+                    AppError::BadRequest("'top' requires a positive number".into())
+                })?;
+        }
+    }
+
+    let (from, to) = dates.finish(today)?;
+    Ok(Command::Items {
+        top: rank.then_some(limit),
+        find,
+        from,
+        to,
+    })
+}
+
+fn split_find(rest: &str) -> Option<(&str, &str)> {
+    let mut offset = 0;
+    for part in rest.split_inclusive(char::is_whitespace) {
+        if part.trim_end() == "find" {
+            return Some((&rest[..offset], rest[offset + part.len()..].trim()));
+        }
+        offset += part.len();
+    }
+    None
+}
+
+#[derive(Default)]
+struct DateRange {
+    unit: Option<GroupBy>,
+    last: bool,
+    day: Option<NaiveDate>,
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+}
+
+impl DateRange {
+    fn accept(
+        &mut self,
+        tokens: &mut Peekable<SplitWhitespace<'_>>,
+        token: &str,
+    ) -> AppResult<bool> {
+        if let Some(unit) = GroupBy::parse(token) {
+            self.claim_period(token)?;
+            self.unit = Some(unit);
+            return Ok(true);
+        }
+        match token {
+            "last" => {
+                if self.last {
+                    return Err(AppError::BadRequest("duplicate 'last'".into()));
+                }
+                self.last = true;
+                Ok(true)
+            }
+            "from" | "to" => {
+                let value = tokens.next().ok_or_else(|| {
+                    AppError::BadRequest(format!("'{token}' requires a date YYYY-MM-DD"))
+                })?;
+                let date = parse_date(value)?;
+                let slot = if token == "from" {
+                    &mut self.from
+                } else {
+                    &mut self.to
+                };
+                if slot.is_some() {
+                    return Err(AppError::BadRequest(format!("duplicate '{token}'")));
+                }
+                *slot = Some(date);
+                Ok(true)
+            }
+            _ if token.starts_with(|c: char| c.is_ascii_digit()) => {
+                let date = parse_date(token)?;
+                self.claim_period(token)?;
+                self.day = Some(date);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn claim_period(&self, token: &str) -> AppResult<()> {
+        if self.unit.is_some() || self.day.is_some() {
+            return Err(AppError::BadRequest(format!("duplicate period '{token}'")));
+        }
+        Ok(())
+    }
+
+    fn finish(self, today: NaiveDate) -> AppResult<(Option<NaiveDate>, Option<NaiveDate>)> {
+        if self.last && self.unit.is_none() {
+            return Err(AppError::BadRequest(
+                "'last' requires a period: day, week, month or year".into(),
+            ));
+        }
+        let period = self.unit.is_some() || self.day.is_some();
+        if period && (self.from.is_some() || self.to.is_some()) {
+            return Err(AppError::BadRequest(
+                "a period cannot be combined with 'from' or 'to'".into(),
+            ));
+        }
+        if let Some(day) = self.day {
+            return Ok((Some(day), Some(day)));
+        }
+        if let Some(unit) = self.unit {
+            let (from, to) = analytics_service::period_bounds(unit, self.last, today)?;
+            return Ok((Some(from), Some(to)));
+        }
+        Ok((self.from, self.to))
+    }
+}
+
+fn parse_date(value: &str) -> AppResult<NaiveDate> {
+    NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| {
+        AppError::BadRequest(format!(
+            "invalid date '{value}', expected format YYYY-MM-DD"
+        ))
     })
 }
 
@@ -277,6 +417,51 @@ pub async fn execute(state: &AppState, user_id: Uuid, command: &Command) -> AppR
             };
             Ok(Outcome::Output(output))
         }
+        Command::Items {
+            top,
+            find,
+            from,
+            to,
+        } => {
+            let receipts = receipt_service::list_receipts(state, user_id, *from, *to).await?;
+            if receipts.is_empty() {
+                return Ok(Outcome::Output(
+                    "No receipts found for the selected period.".into(),
+                ));
+            }
+            let needle = find.as_deref();
+            if let Some(limit) = top {
+                let ranking = analytics_service::top_products(&receipts, needle, *limit);
+                if ranking.products.is_empty() {
+                    return Ok(Outcome::Output(format!(
+                        "No items matching \"{}\".",
+                        needle.unwrap_or_default()
+                    )));
+                }
+                return Ok(Outcome::Output(views::render_top_products(
+                    &ranking, needle, *from, *to,
+                )));
+            }
+            let Some(needle) = needle else {
+                let expenses =
+                    expense_service::get_user_expenses(state, user_id, None, None, None).await?;
+                let expenses: HashMap<Uuid, &Expense> =
+                    expenses.iter().map(|e| (e.id, e)).collect();
+                let journal = analytics_service::journal(&receipts);
+                return Ok(Outcome::Output(views::render_item_journal(
+                    &journal, &expenses, *from, *to,
+                )));
+            };
+            let found = analytics_service::find_items(&receipts, needle);
+            if found.lines.is_empty() {
+                return Ok(Outcome::Output(format!(
+                    "No items matching \"{needle}\"."
+                )));
+            }
+            Ok(Outcome::Output(views::render_found_items(
+                &found, needle, *from, *to,
+            )))
+        }
         Command::Receipts => {
             let receipts = receipt_service::list_pending_receipts(state, user_id).await?;
             if receipts.is_empty() {
@@ -300,9 +485,18 @@ pub async fn execute(state: &AppState, user_id: Uuid, command: &Command) -> AppR
 mod tests {
     use super::*;
     use crate::common::config::Config;
+    use crate::common::models::UpdateExpenseRequest;
     use crate::common::services::auth_service;
     use crate::common::services::usd_conversion;
     use rust_decimal::dec;
+
+    fn parse(line: &str) -> AppResult<Command> {
+        parse_command(line, NaiveDate::from_ymd_opt(2026, 9, 15).unwrap())
+    }
+
+    fn date(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
 
     async fn test_state() -> AppState {
         AppState::from_config(&Config {
@@ -358,19 +552,19 @@ date,account,category,amount,currency,converted amount,currency,description
 
     #[test]
     fn test_parse_upload() {
-        let cmd = parse_command("upload /tmp/my data.csv").unwrap();
+        let cmd = parse("upload /tmp/my data.csv").unwrap();
         assert!(matches!(cmd, Command::Upload { path } if path == "/tmp/my data.csv"));
     }
 
     #[test]
     fn test_parse_upload_without_path() {
-        assert!(parse_command("upload").is_err());
-        assert!(parse_command("upload   ").is_err());
+        assert!(parse("upload").is_err());
+        assert!(parse("upload   ").is_err());
     }
 
     #[test]
     fn test_parse_stats_defaults() {
-        let cmd = parse_command("stats").unwrap();
+        let cmd = parse("stats").unwrap();
         assert!(matches!(
             cmd,
             Command::Stats {
@@ -385,21 +579,21 @@ date,account,category,amount,currency,converted amount,currency,description
     #[test]
     fn test_parse_stats_views() {
         assert!(matches!(
-            parse_command("stats summary").unwrap(),
+            parse("stats summary").unwrap(),
             Command::Stats {
                 view: Some(StatsView::Summary),
                 ..
             }
         ));
         assert!(matches!(
-            parse_command("stats category").unwrap(),
+            parse("stats category").unwrap(),
             Command::Stats {
                 view: Some(StatsView::Category),
                 ..
             }
         ));
         assert!(matches!(
-            parse_command("stats account").unwrap(),
+            parse("stats account").unwrap(),
             Command::Stats {
                 view: Some(StatsView::Account),
                 ..
@@ -416,7 +610,7 @@ date,account,category,amount,currency,converted amount,currency,description
             ("stats timeline month", GroupBy::Month),
             ("stats timeline year", GroupBy::Year),
         ] {
-            let cmd = parse_command(line).unwrap();
+            let cmd = parse(line).unwrap();
             assert!(
                 matches!(
                     cmd,
@@ -433,7 +627,7 @@ date,account,category,amount,currency,converted amount,currency,description
 
     #[test]
     fn test_parse_stats_timeline_period_not_eaten_by_modifiers() {
-        let cmd = parse_command("stats timeline native from 2026-04-01 to 2026-04-30").unwrap();
+        let cmd = parse("stats timeline native from 2026-04-01 to 2026-04-30").unwrap();
         assert!(matches!(
             cmd,
             Command::Stats {
@@ -459,7 +653,7 @@ date,account,category,amount,currency,converted amount,currency,description
             "stats native timeline month",
             "stats timeline year native",
         ] {
-            let cmd = parse_command(line).unwrap();
+            let cmd = parse(line).unwrap();
             assert!(
                 matches!(cmd, Command::Stats { kind: AmountKind::Native, .. }),
                 "expected native kind for '{line}'"
@@ -469,13 +663,13 @@ date,account,category,amount,currency,converted amount,currency,description
 
     #[test]
     fn test_parse_duplicate_native() {
-        let err = parse_command("stats native summary native").unwrap_err();
+        let err = parse("stats native summary native").unwrap_err();
         assert!(err.to_string().contains("duplicate 'native'"));
     }
 
     #[test]
     fn test_parse_stats_dates() {
-        let cmd = parse_command("stats from 2026-04-01 to 2026-04-30").unwrap();
+        let cmd = parse("stats from 2026-04-01 to 2026-04-30").unwrap();
         assert!(matches!(
             cmd,
             Command::Stats { view: None, from: Some(f), to: Some(t), .. }
@@ -483,7 +677,7 @@ date,account,category,amount,currency,converted amount,currency,description
                     && t == NaiveDate::from_ymd_opt(2026, 4, 30).unwrap()
         ));
 
-        let cmd = parse_command("stats summary to 2026-04-30 from 2026-04-01").unwrap();
+        let cmd = parse("stats summary to 2026-04-30 from 2026-04-01").unwrap();
         assert!(matches!(
             cmd,
             Command::Stats {
@@ -496,52 +690,177 @@ date,account,category,amount,currency,converted amount,currency,description
 
     #[test]
     fn test_parse_invalid_date() {
-        let err = parse_command("stats from 01-04-2026").unwrap_err();
+        let err = parse("stats from 01-04-2026").unwrap_err();
         assert!(err.to_string().contains("invalid date"));
     }
 
     #[test]
     fn test_parse_from_without_value() {
-        let err = parse_command("stats from").unwrap_err();
+        let err = parse("stats from").unwrap_err();
         assert!(err.to_string().contains("requires a date"));
     }
 
     #[test]
-    fn test_parse_bare_period_words_without_timeline() {
-        for word in ["day", "week", "month", "year"] {
-            let err = parse_command(&format!("stats {word}")).unwrap_err();
-            assert!(err
-                .to_string()
-                .contains(&format!("'{word}' is only valid right after 'timeline'")));
+    fn test_parse_stats_period_words() {
+        for (line, from, to) in [
+            ("stats week", "2026-09-14", "2026-09-20"),
+            ("stats last week", "2026-09-07", "2026-09-13"),
+            ("stats last month native", "2026-08-01", "2026-08-31"),
+            ("stats native week", "2026-09-14", "2026-09-20"),
+            ("stats 2026-12-10", "2026-12-10", "2026-12-10"),
+        ] {
+            let cmd = parse(line).unwrap();
+            assert!(
+                matches!(cmd, Command::Stats { from: Some(f), to: Some(t), .. } if f == date(from) && t == date(to)),
+                "unexpected bounds for '{line}'"
+            );
+        }
+        assert!(matches!(
+            parse("stats summary week").unwrap(),
+            Command::Stats {
+                view: Some(StatsView::Summary),
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse("stats native week").unwrap(),
+            Command::Stats {
+                kind: AmountKind::Native,
+                ..
+            }
+        ));
+    }
 
-            let err = parse_command(&format!("stats summary {word}")).unwrap_err();
-            assert!(err
-                .to_string()
-                .contains(&format!("'{word}' is only valid right after 'timeline'")));
+    #[test]
+    fn test_parse_stats_timeline_keeps_its_unit_and_takes_a_period() {
+        let cmd = parse("stats timeline week").unwrap();
+        assert!(matches!(
+            cmd,
+            Command::Stats {
+                view: Some(StatsView::Timeline {
+                    group_by: GroupBy::Week
+                }),
+                from: None,
+                to: None,
+                ..
+            }
+        ));
+
+        let cmd = parse("stats timeline last week").unwrap();
+        assert!(matches!(
+            cmd,
+            Command::Stats {
+                view: Some(StatsView::Timeline {
+                    group_by: GroupBy::Month
+                }),
+                from: Some(f),
+                to: Some(t),
+                ..
+            } if f == date("2026-09-07") && t == date("2026-09-13")
+        ));
+    }
+
+    #[test]
+    fn test_parse_stats_period_errors() {
+        for (line, message) in [
+            ("stats last", "'last' requires a period: day, week, month or year"),
+            (
+                "stats timeline week last",
+                "'last' requires a period: day, week, month or year"
+            ),
+            (
+                "stats week from 2026-01-01",
+                "a period cannot be combined with 'from' or 'to'"
+            ),
+            (
+                "stats from 2026-01-01 week",
+                "a period cannot be combined with 'from' or 'to'"
+            ),
+            ("stats week month", "duplicate period 'month'"),
+            ("stats 5", "invalid date '5', expected format YYYY-MM-DD"),
+        ] {
+            assert!(
+                parse(line).unwrap_err().to_string().contains(message),
+                "expected '{message}' for '{line}'"
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_items_forms() {
+        assert!(matches!(parse("items").unwrap(), Command::Items { top: None, find: None, from: None, to: None }));
+        for (line, from, to) in [
+            ("items week", "2026-09-14", "2026-09-20"),
+            ("items last week", "2026-09-07", "2026-09-13"),
+            ("items 2026-12-10", "2026-12-10", "2026-12-10"),
+            ("items top 2026-12-10", "2026-12-10", "2026-12-10"),
+            ("items from 2026-12-01 to 2026-12-31", "2026-12-01", "2026-12-31"),
+            ("items top 3 from 2026-12-01", "2026-12-01", ""),
+            ("items to 2026-12-31 find молоко", "", "2026-12-31"),
+        ] {
+            let from = (!from.is_empty()).then(|| date(from));
+            let to = (!to.is_empty()).then(|| date(to));
+            assert!(matches!(parse(line).unwrap(), Command::Items { from: f, to: t, .. } if f == from && t == to), "{line}");
+        }
+        assert!(matches!(parse("items top").unwrap(), Command::Items { top: Some(10), .. }));
+        assert!(matches!(parse("items top 5").unwrap(), Command::Items { top: Some(5), .. }));
+        assert!(matches!(parse("items week find   молоко  ").unwrap(), Command::Items { find, .. } if find.as_deref() == Some("молоко")));
+        assert!(matches!(parse("items find молоко top").unwrap(), Command::Items { find, top: None, .. } if find.as_deref() == Some("молоко top")));
+        assert!(matches!(parse("items top 5 find молоко").unwrap(), Command::Items { top: Some(5), find, .. } if find.as_deref() == Some("молоко")));
+        assert!(matches!(parse("items find молоко 3.2%").unwrap(), Command::Items { find, .. } if find.as_deref() == Some("молоко 3.2%")));
+    }
+
+    #[test]
+    fn test_parse_items_order_independence() {
+        let expected = parse("items last month top 5").unwrap();
+        assert_eq!(format!("{expected:?}"), format!("{:?}", parse("items top 5 last month").unwrap()));
+        assert_eq!(format!("{expected:?}"), format!("{:?}", parse("items month top 5 last").unwrap()));
+    }
+
+    #[test]
+    fn test_parse_items_errors() {
+        for (line, message) in [
+            ("items last", "'last' requires a period: day, week, month or year"),
+            ("items week from 2026-01-01", "a period cannot be combined with 'from' or 'to'"),
+            ("items week week", "duplicate period 'week'"),
+            ("items 2026-12-10 week", "duplicate period 'week'"),
+            ("items last last", "duplicate 'last'"),
+            ("items top top", "duplicate 'top'"),
+            ("items top 0", "'top' requires a positive number"),
+            ("items top 99999999999999999999", "'top' requires a positive number"),
+            ("items top abc", "unknown items option 'abc'"),
+            ("items native", "unknown items option 'native'"),
+            ("items find", "'find' requires text"),
+            ("items find   ", "'find' requires text"),
+            ("items top 3 find", "'find' requires text"),
+            ("items 2026-13-01", "invalid date '2026-13-01', expected format YYYY-MM-DD"),
+            ("items top abc find x", "unknown items option 'abc'"),
+        ] {
+            assert!(parse(line).unwrap_err().to_string().contains(message), "expected '{message}' for '{line}'");
         }
     }
 
     #[test]
     fn test_parse_duplicate_view() {
-        assert!(parse_command("stats summary category").is_err());
-        assert!(parse_command("stats timeline summary").is_err());
+        assert!(parse("stats summary category").is_err());
+        assert!(parse("stats timeline summary").is_err());
     }
 
     #[test]
     fn test_parse_unknown() {
-        let err = parse_command("foobar").unwrap_err();
+        let err = parse("foobar").unwrap_err();
         assert!(err.to_string().contains("unknown command 'foobar'"));
-        assert!(parse_command("").is_err());
-        assert!(matches!(parse_command("help").unwrap(), Command::Help));
-        assert!(matches!(parse_command("exit").unwrap(), Command::Exit));
-        assert!(matches!(parse_command("quit").unwrap(), Command::Exit));
+        assert!(parse("").is_err());
+        assert!(matches!(parse("help").unwrap(), Command::Help));
+        assert!(matches!(parse("exit").unwrap(), Command::Exit));
+        assert!(matches!(parse("quit").unwrap(), Command::Exit));
     }
 
     #[tokio::test]
     async fn test_execute_upload_fixture() {
         let (state, user_id) = registered_state().await;
         usd_conversion::seed_usd_rates(&state, dec!(2.8230)).await;
-        let cmd = parse_command("upload tests/fixtures/monefy.csv").unwrap();
+        let cmd = parse("upload tests/fixtures/monefy.csv").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.contains("Imported 41 expenses"));
@@ -555,7 +874,7 @@ date,account,category,amount,currency,converted amount,currency,description
     async fn test_execute_upload_fixture_twice_reports_duplicates() {
         let (state, user_id) = registered_state().await;
         usd_conversion::seed_usd_rates(&state, dec!(2.8230)).await;
-        let cmd = parse_command("upload tests/fixtures/monefy.csv").unwrap();
+        let cmd = parse("upload tests/fixtures/monefy.csv").unwrap();
         execute(&state, user_id, &cmd).await.unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
@@ -569,7 +888,7 @@ date,account,category,amount,currency,converted amount,currency,description
     #[tokio::test]
     async fn test_execute_upload_receipt_fixture() {
         let (state, user_id) = registered_state().await;
-        let cmd = parse_command("upload tests/fixtures/check.pdf").unwrap();
+        let cmd = parse("upload tests/fixtures/check.pdf").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.contains(
@@ -596,7 +915,7 @@ date,account,category,amount,currency,converted amount,currency,description
         expense_service::import_csv(&state, user_id, csv)
             .await
             .unwrap();
-        let cmd = parse_command("upload tests/fixtures/check.pdf").unwrap();
+        let cmd = parse("upload tests/fixtures/check.pdf").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.contains(
@@ -610,7 +929,7 @@ date,account,category,amount,currency,converted amount,currency,description
     #[tokio::test]
     async fn test_execute_upload_receipt_twice_reports_duplicate() {
         let (state, user_id) = registered_state().await;
-        let cmd = parse_command("upload tests/fixtures/check.pdf").unwrap();
+        let cmd = parse("upload tests/fixtures/check.pdf").unwrap();
         execute(&state, user_id, &cmd).await.unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
@@ -625,7 +944,7 @@ date,account,category,amount,currency,converted amount,currency,description
     #[test]
     fn test_parse_receipts_command() {
         assert!(matches!(
-            parse_command("receipts").unwrap(),
+            parse("receipts").unwrap(),
             Command::Receipts
         ));
     }
@@ -633,7 +952,7 @@ date,account,category,amount,currency,converted amount,currency,description
     #[test]
     fn test_parse_unconverted() {
         assert!(matches!(
-            parse_command("unconverted").unwrap(),
+            parse("unconverted").unwrap(),
             Command::Unconverted
         ));
     }
@@ -679,7 +998,7 @@ date,account,category,amount,currency,converted amount,currency,description
 
     #[test]
     fn test_parse_upload_accepts_url() {
-        let cmd = parse_command("upload https://example.com/receipt.html").unwrap();
+        let cmd = parse("upload https://example.com/receipt.html").unwrap();
         let Command::Upload { path } = cmd else {
             panic!("expected upload command");
         };
@@ -689,7 +1008,7 @@ date,account,category,amount,currency,converted amount,currency,description
     #[tokio::test]
     async fn test_execute_upload_html_fixture() {
         let (state, user_id) = registered_state().await;
-        let cmd = parse_command("upload tests/fixtures/check3.html").unwrap();
+        let cmd = parse("upload tests/fixtures/check3.html").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.contains(
@@ -712,7 +1031,7 @@ date,account,category,amount,currency,converted amount,currency,description
     #[tokio::test]
     async fn test_execute_receipts_command_lists_pending() {
         let (state, user_id) = registered_state().await;
-        let cmd = parse_command("upload tests/fixtures/check.pdf").unwrap();
+        let cmd = parse("upload tests/fixtures/check.pdf").unwrap();
         execute(&state, user_id, &cmd).await.unwrap();
         match execute(&state, user_id, &Command::Receipts).await.unwrap() {
             Outcome::Output(text) => {
@@ -727,7 +1046,7 @@ date,account,category,amount,currency,converted amount,currency,description
     #[tokio::test]
     async fn test_execute_upload_missing_file() {
         let (state, user_id) = registered_state().await;
-        let cmd = parse_command("upload /nonexistent/x.csv").unwrap();
+        let cmd = parse("upload /nonexistent/x.csv").unwrap();
         let err = execute(&state, user_id, &cmd).await.unwrap_err();
         assert!(err.to_string().contains("cannot read"));
     }
@@ -735,7 +1054,7 @@ date,account,category,amount,currency,converted amount,currency,description
     #[tokio::test]
     async fn test_execute_upload_non_http_prefix_is_read_as_path() {
         let (state, user_id) = registered_state().await;
-        let cmd = parse_command("upload file:///nonexistent/x.html").unwrap();
+        let cmd = parse("upload file:///nonexistent/x.html").unwrap();
         let err = execute(&state, user_id, &cmd).await.unwrap_err();
         assert!(err.to_string().contains("cannot read"));
     }
@@ -743,7 +1062,7 @@ date,account,category,amount,currency,converted amount,currency,description
     #[tokio::test]
     async fn test_execute_stats_empty() {
         let (state, user_id) = registered_state().await;
-        let cmd = parse_command("stats").unwrap();
+        let cmd = parse("stats").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
                 assert_eq!(text, "No expenses found for the selected period.")
@@ -759,7 +1078,7 @@ date,account,category,amount,currency,converted amount,currency,description
             .await
             .unwrap();
 
-        let cmd = parse_command("stats native").unwrap();
+        let cmd = parse("stats native").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.contains("100.00 BYN"));
@@ -780,7 +1099,7 @@ date,account,category,amount,currency,converted amount,currency,description
             .await
             .unwrap();
 
-        let cmd = parse_command("stats native from 2026-05-01 to 2026-05-31").unwrap();
+        let cmd = parse("stats native from 2026-05-01 to 2026-05-31").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.contains("30.00 BYN"));
@@ -795,7 +1114,7 @@ date,account,category,amount,currency,converted amount,currency,description
         let (state, user_id) = registered_state().await;
         import_converted(&state, user_id, OVERVIEW_CSV).await;
 
-        let cmd = parse_command("stats").unwrap();
+        let cmd = parse("stats").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.starts_with("Total income"));
@@ -814,7 +1133,7 @@ date,account,category,amount,currency,converted amount,currency,description
         let (state, user_id) = registered_state().await;
         import_converted(&state, user_id, OVERVIEW_CSV).await;
 
-        let cmd = parse_command("stats native").unwrap();
+        let cmd = parse("stats native").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.contains("100.00 BYN"));
@@ -833,7 +1152,7 @@ date,account,category,amount,currency,converted amount,currency,description
         let (state, user_id) = registered_state().await;
         import_converted(&state, user_id, MIXED_CSV).await;
 
-        let cmd = parse_command("stats").unwrap();
+        let cmd = parse("stats").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.starts_with("(1 expense excluded, no USD amount)\n\n"));
@@ -849,7 +1168,7 @@ date,account,category,amount,currency,converted amount,currency,description
         let (state, user_id) = registered_state().await;
         import_unconverted(&state, user_id, OVERVIEW_CSV).await;
 
-        let cmd = parse_command("stats").unwrap();
+        let cmd = parse("stats").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.starts_with(
@@ -869,7 +1188,7 @@ date,account,category,amount,currency,converted amount,currency,description
         let (state, user_id) = registered_state().await;
         import_converted(&state, user_id, MIXED_CSV).await;
 
-        let cmd = parse_command("stats native").unwrap();
+        let cmd = parse("stats native").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.starts_with(
@@ -888,7 +1207,7 @@ date,account,category,amount,currency,converted amount,currency,description
         let (state, user_id) = registered_state().await;
         import_converted(&state, user_id, OVERVIEW_CSV).await;
 
-        let cmd = parse_command("stats timeline").unwrap();
+        let cmd = parse("stats timeline").unwrap();
         match execute(&state, user_id, &cmd).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.starts_with("Period"));
@@ -900,6 +1219,150 @@ date,account,category,amount,currency,converted amount,currency,description
             }
             Outcome::Exit => panic!("expected output"),
         }
+    }
+
+    const SOSEDI_CSV: &str = "\
+date,account,category,amount,currency,converted amount,currency,description
+09/15/2026,Payment card,Food,-13.76,BYN,-13.76,BYN,Sosedi
+";
+
+    const WEEK_CSV: &str = "\
+date,account,category,amount,currency,converted amount,currency,description
+09/13/2026,Cash,Food,-10,BYN,-10,BYN,
+09/15/2026,Cash,Food,-30,BYN,-30,BYN,
+";
+
+    async fn run(state: &AppState, user_id: Uuid, line: &str) -> String {
+        let cmd = parse(line).unwrap();
+        match execute(state, user_id, &cmd).await.unwrap() {
+            Outcome::Output(text) => text,
+            Outcome::Exit => panic!("expected output"),
+        }
+    }
+
+    async fn upload(state: &AppState, user_id: Uuid, path: &str) {
+        run(state, user_id, &format!("upload {path}")).await;
+    }
+
+    async fn upload_html_receipts(state: &AppState, user_id: Uuid) {
+        upload(state, user_id, "tests/fixtures/check3.html").await;
+        upload(state, user_id, "tests/fixtures/check4.html").await;
+    }
+
+    #[tokio::test]
+    async fn test_execute_items_empty() {
+        let (state, user_id) = registered_state().await;
+        for line in ["items", "items top 3", "items find молоко"] {
+            assert_eq!(run(&state, user_id, line).await, "No receipts found for the selected period.");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_execute_items_journal() {
+        let (state, user_id) = registered_state().await;
+        upload_html_receipts(&state, user_id).await;
+        let text = run(&state, user_id, "items").await;
+        assert!(text.starts_with("Receipts for all dates\n\n2026-08-28  1 receipt  17.37 BYN\n"), "{text}");
+        assert!(text.contains("     17.37 BYN  Payment card  pending\n        2.94 x 1          2.94  ПЕЧЕНЬЕ ОВС.УМНЫЙ ВЫБОР ВИКТОРИЯ 300Г"), "{text}");
+        assert!(text.contains("        3.94 x 1          3.49  ПЕЧЕНЬЕ СПАРТАК ВЕСЕННЯЯ РАПСОДИЯ 300Г"), "{text}");
+        assert!(text.contains("       16.99 x 0.644     10.94  П/Ф ЦЫПЛ.БРОЙЛ.ФИЛЕ ПО-ОСОБЕННОМУ 1КГ"), "{text}");
+        assert!(text.contains("\n\n2026-09-15  1 receipt  13.76 BYN\n"), "{text}");
+        assert!(text.ends_with("2 receipts, 9 items, 31.13 BYN (2 pending, 31.13 BYN)"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn test_execute_items_journal_attached_shows_expense() {
+        let (state, user_id) = registered_state().await;
+        expense_service::import_csv(&state, user_id, SOSEDI_CSV)
+            .await
+            .unwrap();
+        upload(&state, user_id, "tests/fixtures/check3.html").await;
+        let text = run(&state, user_id, "items").await;
+        assert!(text.contains("     13.76 BYN  Payment card  Sosedi  Food\n"), "{text}");
+        assert!(text.ends_with("1 receipt, 6 items, 13.76 BYN"), "{text}");
+        assert!(!text.contains("pending"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn test_execute_items_journal_keeps_category_for_expense_moved_out_of_range() {
+        let (state, user_id) = registered_state().await;
+        expense_service::import_csv(&state, user_id, SOSEDI_CSV)
+            .await
+            .unwrap();
+        upload(&state, user_id, "tests/fixtures/check3.html").await;
+        let expense = expense_service::get_user_expenses(&state, user_id, None, None, None)
+            .await
+            .unwrap()
+            .remove(0);
+        expense_service::update_expense(&state, user_id, expense.id, UpdateExpenseRequest {
+            date: date("2026-10-15"),
+            account: expense.account,
+            category: expense.category,
+            amount: expense.amount,
+            kind: expense.kind,
+            currency: expense.currency,
+            description: expense.description,
+        })
+        .await
+        .unwrap();
+        let text = run(&state, user_id, "items 2026-09-15").await;
+        assert!(text.contains("Sosedi  Food"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn test_execute_items_period_words() {
+        let (state, user_id) = registered_state().await;
+        upload_html_receipts(&state, user_id).await;
+        let text = run(&state, user_id, "items week").await;
+        assert!(text.starts_with("Receipts 2026-09-14 - 2026-09-20"), "{text}");
+        assert!(text.ends_with("1 receipt, 6 items, 13.76 BYN (1 pending, 13.76 BYN)"), "{text}");
+        let text = run(&state, user_id, "items last month").await;
+        assert!(text.starts_with("Receipts 2026-08-01 - 2026-08-31"), "{text}");
+        assert!(text.ends_with("1 receipt, 3 items, 17.37 BYN (1 pending, 17.37 BYN)"), "{text}");
+        assert_eq!(run(&state, user_id, "items last day").await, "No receipts found for the selected period.");
+    }
+
+    #[tokio::test]
+    async fn test_execute_items_top() {
+        let (state, user_id) = registered_state().await;
+        upload_html_receipts(&state, user_id).await;
+        let text = run(&state, user_id, "items top 3").await;
+        assert!(text.starts_with("Top products for all dates\n\n"), "{text}");
+        assert!(text.contains("\n0.644       1     10.94   35.1%  П/Ф ЦЫПЛ.БРОЙЛ.ФИЛЕ ПО-ОСОБЕННОМУ 1КГ"), "{text}");
+        assert!(text.ends_with("Top 3 of 8 products, 19.42 of 31.13 BYN"), "{text}");
+        assert!(run(&state, user_id, "items top").await.ends_with("8 products, 31.13 BYN"));
+        let text = run(&state, user_id, "items top 5 find МОЛОКО").await;
+        assert!(text.starts_with("Top products matching \"МОЛОКО\" for all dates"), "{text}");
+        assert!(text.ends_with("3 products, 7.38 BYN"), "{text}");
+        let text = run(&state, user_id, "items 2026-08-28 top").await;
+        assert!(text.starts_with("Top products 2026-08-28\n\n"), "{text}");
+        assert!(text.ends_with("3 products, 17.37 BYN"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn test_execute_items_find() {
+        let (state, user_id) = registered_state().await;
+        upload_html_receipts(&state, user_id).await;
+        let text = run(&state, user_id, "items find   молоко  ").await;
+        assert!(text.starts_with("Items matching \"молоко\" for all dates\n\n"), "{text}");
+        assert!(text.contains("2026-09-15      0.82 x 1          0.82  МОЛОКО ДЕТ.ДЕПИ 3.2% 250МЛ"), "{text}");
+        assert!(text.ends_with("4 lines, 7.38 BYN"), "{text}");
+        assert_eq!(run(&state, user_id, "items find zzz").await, "No items matching \"zzz\".");
+        assert_eq!(run(&state, user_id, "items top 5 find zzz").await, "No items matching \"zzz\".");
+    }
+
+    #[tokio::test]
+    async fn test_execute_stats_period_word() {
+        let (state, user_id) = registered_state().await;
+        expense_service::import_csv(&state, user_id, WEEK_CSV)
+            .await
+            .unwrap();
+        let text = run(&state, user_id, "stats native week").await;
+        assert!(text.contains("30.00 BYN"), "{text}");
+        assert!(!text.contains("10.00 BYN"), "{text}");
+        let text = run(&state, user_id, "stats native last week").await;
+        assert!(text.contains("10.00 BYN"), "{text}");
+        assert!(!text.contains("30.00 BYN"), "{text}");
     }
 
     #[tokio::test]

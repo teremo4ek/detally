@@ -87,6 +87,23 @@ fn receipt_match_fixture_path() -> String {
         .to_string()
 }
 
+fn fixture(name: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+        .to_str()
+        .unwrap()
+        .to_string()
+}
+
+fn command_replies(stdout: &str) -> Vec<String> {
+    stdout
+        .split("detally> ")
+        .skip(1)
+        .map(|reply| reply.trim_end().to_string())
+        .collect()
+}
+
 fn timeline_row(period: &str, income: Decimal, expense: Decimal) -> String {
     format!("{period:<25}{income:>10.2} USD{expense:>10.2} USD")
 }
@@ -434,4 +451,176 @@ async fn cli_unconverted_empty_for_fresh_user() {
     let (stdout, _stderr, code) = run_cli(&["cli"], script);
     assert_eq!(code, Some(0));
     assert!(stdout.contains("No unconverted expenses."));
+}
+
+#[test]
+fn cli_items_journal_lists_pending_receipts() {
+    let script = format!(
+        "2\nuser@example.com\npassword123\nupload {}\nitems\nexit\n",
+        html_fixture_path()
+    );
+    let (stdout, _stderr, code) = run_cli(&["cli"], &script);
+    assert_eq!(code, Some(0));
+    let replies = command_replies(&stdout);
+    assert_eq!(replies.len(), 3, "{stdout}");
+    assert!(replies[0].starts_with("No matching expense for receipt 2026-09-15, 13.76 BYN"), "{stdout}");
+    assert_eq!(
+        replies[1],
+        "\
+Receipts for all dates
+
+2026-09-15  1 receipt  13.76 BYN
+     13.76 BYN  Payment card  pending
+        1.39 x 1          1.39  ХЛЕБЦЫ ПОЛОЦКИЕ РЖАН.ЭКСТРУЗИОННЫЕ.80Г
+        0.82 x 1          0.82  МОЛОКО ДЕТ.ДЕПИ 3.2% 250МЛ
+        0.82 x 1          0.82  МОЛОКО ДЕТ.ДЕПИ 3.2% 250МЛ
+        2.98 x 1          2.98  [M] МОЛОКО ПИТ.УЛЬТРАПАСТ.ЯСЬ БЕЛОУС 3.2% 1Л
+        2.76 x 1          2.76  [M] МОЛОКО УЛЬТРАПАСТ.ЯСЬ БЕЛОУС 2.5% 1Л
+        4.99 x 1          4.99  БУМАГА ТУАЛ.СИПТО ВАЙЛЕТ 3-Х СЛ.1*8РУЛ
+
+1 receipt, 6 items, 13.76 BYN (1 pending, 13.76 BYN)"
+    );
+    assert_eq!(replies[2], "Bye!");
+}
+
+#[tokio::test]
+async fn cli_items_journal_orders_by_date_and_shows_the_expense() {
+    let (db_url, db_path) = temp_db_url();
+    seed_rate_for(
+        &db_url,
+        chrono::NaiveDate::from_ymd_opt(2026, 9, 15).unwrap(),
+    )
+    .await;
+    let csv_path = std::env::temp_dir().join(format!("detally_test_{}.csv", uuid::Uuid::new_v4()));
+    std::fs::write(
+        &csv_path,
+        "date,account,category,amount,currency,converted amount,currency,description\n\
+         09/15/2026,Payment card,Food,-13.76,BYN,-13.76,BYN,Sosedi\n",
+    )
+    .unwrap();
+    let script = format!(
+        "2\nuser@example.com\npassword123\nupload {}\nupload {}\nupload {}\nitems\nitems 2026-09-15\nexit\n",
+        fixture("check3.html"),
+        fixture("check4.html"),
+        csv_path.display()
+    );
+    let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
+    let _ = std::fs::remove_file(&csv_path);
+    cleanup_db(&db_path);
+    assert_eq!(code, Some(0));
+    let replies = command_replies(&stdout);
+    assert_eq!(replies.len(), 6, "{stdout}");
+    assert_eq!(
+        replies[2],
+        format!(
+            "Imported 1 expenses from {}\nConverted 1 expenses to USD\nAttached 1 pending receipts to matching expenses",
+            csv_path.display()
+        )
+    );
+    assert!(replies[3].starts_with(
+        "\
+Receipts for all dates
+
+2026-08-28  1 receipt  17.37 BYN
+     17.37 BYN  Payment card  pending
+        2.94 x 1          2.94  ПЕЧЕНЬЕ ОВС.УМНЫЙ ВЫБОР ВИКТОРИЯ 300Г
+        3.94 x 1          3.49  ПЕЧЕНЬЕ СПАРТАК ВЕСЕННЯЯ РАПСОДИЯ 300Г
+       16.99 x 0.644     10.94  П/Ф ЦЫПЛ.БРОЙЛ.ФИЛЕ ПО-ОСОБЕННОМУ 1КГ
+
+2026-09-15  1 receipt  13.76 BYN
+     13.76 BYN  Payment card  Sosedi  Food
+        1.39 x 1          1.39  ХЛЕБЦЫ ПОЛОЦКИЕ РЖАН.ЭКСТРУЗИОННЫЕ.80Г"
+    ), "{stdout}");
+    assert!(replies[3].ends_with("2 receipts, 9 items, 31.13 BYN (1 pending, 17.37 BYN)"), "{stdout}");
+    assert!(!replies[3].contains("13.76 BYN  Payment card  pending"), "{stdout}");
+    assert!(replies[4].starts_with("Receipts 2026-09-15\n\n"), "{stdout}");
+    assert!(replies[4].contains("\n     13.76 BYN  Payment card  Sosedi  Food\n"), "{stdout}");
+    assert!(replies[4].ends_with("1 receipt, 6 items, 13.76 BYN"), "{stdout}");
+    assert!(!replies[4].contains("pending"), "{stdout}");
+    assert_eq!(replies[5], "Bye!");
+}
+
+#[test]
+fn cli_items_top_find_and_date_forms() {
+    let script = format!(
+        "2\nuser@example.com\npassword123\nupload {}\nupload {}\nitems top 3\nitems find МОЛОКО\nitems find zzz\nitems 2026-09-15\nitems from 2026-10-01\nitems top 5 find МОЛОКО\nreceipts\nexit\n",
+        fixture("check4.html"),
+        fixture("check3.html")
+    );
+    let (stdout, _stderr, code) = run_cli(&["cli"], &script);
+    assert_eq!(code, Some(0));
+    let replies = command_replies(&stdout);
+    assert_eq!(replies.len(), 10, "{stdout}");
+    assert_eq!(
+        replies[2],
+        "\
+Top products for all dates
+
+  Qty  Bought    Amount  Share   Product
+0.644       1     10.94   35.1%  П/Ф ЦЫПЛ.БРОЙЛ.ФИЛЕ ПО-ОСОБЕННОМУ 1КГ
+    1       1      4.99   16.0%  БУМАГА ТУАЛ.СИПТО ВАЙЛЕТ 3-Х СЛ.1*8РУЛ
+    1       1      3.49   11.2%  ПЕЧЕНЬЕ СПАРТАК ВЕСЕННЯЯ РАПСОДИЯ 300Г
+
+Top 3 of 8 products, 19.42 of 31.13 BYN"
+    );
+    assert_eq!(
+        replies[3],
+        "\
+Items matching \"МОЛОКО\" for all dates
+
+2026-09-15      0.82 x 1          0.82  МОЛОКО ДЕТ.ДЕПИ 3.2% 250МЛ
+2026-09-15      0.82 x 1          0.82  МОЛОКО ДЕТ.ДЕПИ 3.2% 250МЛ
+2026-09-15      2.98 x 1          2.98  [M] МОЛОКО ПИТ.УЛЬТРАПАСТ.ЯСЬ БЕЛОУС 3.2% 1Л
+2026-09-15      2.76 x 1          2.76  [M] МОЛОКО УЛЬТРАПАСТ.ЯСЬ БЕЛОУС 2.5% 1Л
+
+4 lines, 7.38 BYN"
+    );
+    assert_eq!(replies[4], "No items matching \"zzz\".");
+    assert!(replies[5].starts_with("Receipts 2026-09-15\n\n2026-09-15  1 receipt  13.76 BYN\n"), "{stdout}");
+    assert!(replies[5].ends_with("1 receipt, 6 items, 13.76 BYN (1 pending, 13.76 BYN)"), "{stdout}");
+    assert!(!replies[5].contains("17.37"), "{stdout}");
+    assert_eq!(replies[6], "No receipts found for the selected period.");
+    assert!(replies[7].starts_with("Top products matching \"МОЛОКО\" for all dates\n\n"), "{stdout}");
+    assert!(replies[7].ends_with("3 products, 7.38 BYN"), "{stdout}");
+    assert!(replies[8].find("2026-08-28") < replies[8].find("2026-09-15"), "{stdout}");
+    assert_eq!(replies[9], "Bye!");
+}
+
+#[test]
+fn cli_items_errors_keep_the_session() {
+    let script = "2\nuser@example.com\npassword123\nitems last\nitems native\nitems top 0\nitems find\nitems week from 2026-01-01\nitems\nhelp\nexit\n";
+    let (stdout, _stderr, code) = run_cli(&["cli"], script);
+    assert_eq!(code, Some(0));
+    let replies = command_replies(&stdout);
+    assert_eq!(replies[0], "Error: bad request: 'last' requires a period: day, week, month or year", "{stdout}");
+    assert_eq!(replies[1], "Error: bad request: unknown items option 'native'");
+    assert_eq!(replies[2], "Error: bad request: 'top' requires a positive number");
+    assert_eq!(replies[3], "Error: bad request: 'find' requires text");
+    assert_eq!(replies[4], "Error: bad request: a period cannot be combined with 'from' or 'to'");
+    assert_eq!(replies[5], "No receipts found for the selected period.");
+    assert!(replies[6].contains("\n  items"), "{stdout}");
+    assert!(replies[6].contains("'stats' and 'items': day, week, month, year, optionally 'last'."), "{stdout}");
+    assert!(replies[6].contains("Item amounts are always BYN."), "{stdout}");
+    assert_eq!(replies[7], "Bye!");
+}
+
+#[tokio::test]
+async fn cli_stats_bare_date() {
+    let (db_url, db_path) = temp_db_url();
+    seed_fixture_rates(&db_url).await;
+    let script = format!(
+        "2\nuser@example.com\npassword123\nupload {}\nstats 2026-04-22 native\nexit\n",
+        fixture_path()
+    );
+    let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
+    assert_eq!(code, Some(0));
+    let replies = command_replies(&stdout);
+    assert!(replies[1].contains("100.00 BYN"), "{stdout}");
+    assert!(replies[1].contains("50.57 BYN"), "{stdout}");
+    assert!(replies[1].contains("49.43 BYN"), "{stdout}");
+    assert!(replies[1].contains("32.57 BYN"), "{stdout}");
+    assert!(replies[1].contains("18.00 BYN"), "{stdout}");
+    assert!(!replies[1].contains("83.00"), "{stdout}");
+    assert!(!replies[1].contains("21.45"), "{stdout}");
+    cleanup_db(&db_path);
 }
