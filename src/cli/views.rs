@@ -1,9 +1,16 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+
+use chrono::NaiveDate;
+use rust_decimal::Decimal;
+use uuid::Uuid;
 
 use crate::common::models::{
     AccountBreakdown, CategoryBreakdown, Expense, Receipt, SummaryResponse, TimelinePoint,
 };
-use crate::common::services::analytics_service::AmountKind;
+use crate::common::services::analytics_service::{
+    AmountKind, FoundItems, ItemJournal, TopProducts,
+};
+use crate::common::services::receipt_service::CURRENCY;
 
 use super::style;
 
@@ -158,10 +165,173 @@ pub fn render_pending_receipts(receipts: &[Receipt]) -> String {    let mut line
     lines.join("\n")
 }
 
+fn range_label(from: Option<NaiveDate>, to: Option<NaiveDate>) -> String {
+    match (from, to) {
+        (Some(from), Some(to)) if from == to => from.to_string(),
+        (Some(from), Some(to)) => format!("{from} - {to}"),
+        (Some(from), None) => format!("from {from}"),
+        (None, Some(to)) => format!("until {to}"),
+        (None, None) => String::from("for all dates"),
+    }
+}
+
+fn money(amount: Decimal) -> String {
+    format!("{:.2}", amount.round_dp(2))
+}
+
+fn count(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("{n} {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
+}
+
+fn receipt_line(receipt: &Receipt, expenses: &HashMap<Uuid, &Expense>) -> String {
+    let expense = receipt.expense_id.and_then(|id| expenses.get(&id));
+    let details = match expense {
+        Some(expense) if expense.description.is_empty() => expense.category.clone(),
+        Some(expense) => format!("{}  {}", expense.description, expense.category),
+        None if receipt.expense_id.is_none() => style::dim("pending"),
+        None => String::new(),
+    };
+    format!(
+        "  {:>8} {}  {:<12}  {details}",
+        money(receipt.total),
+        CURRENCY,
+        receipt.account.to_string(),
+    )
+    .trim_end()
+    .to_string()
+}
+
+pub fn render_item_journal(
+    journal: &ItemJournal<'_>,
+    expenses: &HashMap<Uuid, &Expense>,
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+) -> String {
+    let mut lines = vec![format!("Receipts {}", range_label(from, to))];
+    for day in &journal.days {
+        lines.push(String::new());
+        lines.push(style::bold(&format!(
+            "{}  {}  {} BYN",
+            day.date,
+            count(day.receipts.len(), "receipt"),
+            money(day.total)
+        )));
+        for receipt in &day.receipts {
+            lines.push(receipt_line(receipt, expenses));
+            for item in &receipt.items {
+                lines.push(format!(
+                    "    {:>8} x {:<6} {:>8}  {}",
+                    item.unit_price,
+                    item.quantity.normalize(),
+                    money(item.total),
+                    item.name
+                ));
+            }
+        }
+    }
+
+    let mut totals = format!(
+        "{}, {}, {} BYN",
+        count(journal.receipts, "receipt"),
+        count(journal.items, "item"),
+        money(journal.total)
+    );
+    if journal.pending > 0 {
+        totals.push_str(&format!(
+            " ({} pending, {} BYN)",
+            journal.pending,
+            money(journal.pending_total)
+        ));
+    }
+    lines.push(String::new());
+    lines.push(style::bold(&totals));
+    lines.join("\n")
+}
+
+pub fn render_top_products(
+    top: &TopProducts,
+    needle: Option<&str>,
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+) -> String {
+    let subject = match needle {
+        Some(needle) => format!("products matching \"{needle}\""),
+        None => String::from("products"),
+    };
+    let mut lines = vec![
+        format!("Top {subject} {}", range_label(from, to)),
+        String::new(),
+        style::bold("  Qty  Bought    Amount  Share   Product"),
+    ];
+    for product in &top.products {
+        lines.push(format!(
+            "{:>5}  {:>6}  {:>8}  {:>5.1}%  {}",
+            product.quantity.normalize(),
+            product.purchases,
+            money(product.amount),
+            product.share,
+            product.name
+        ));
+    }
+
+    let footer = if top.products.len() == top.total_products {
+        format!(
+            "{}, {} BYN",
+            count(top.products.len(), "product"),
+            money(top.shown_amount)
+        )
+    } else {
+        format!(
+            "Top {} of {} products, {} of {} BYN",
+            top.products.len(),
+            top.total_products,
+            money(top.shown_amount),
+            money(top.total_amount)
+        )
+    };
+    lines.push(String::new());
+    lines.push(footer);
+    lines.join("\n")
+}
+
+pub fn render_found_items(
+    found: &FoundItems<'_>,
+    needle: &str,
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+) -> String {
+    let mut lines = vec![
+        format!("Items matching \"{needle}\" {}", range_label(from, to)),
+        String::new(),
+    ];
+    for line in &found.lines {
+        lines.push(format!(
+            "{}  {:>8} x {:<6} {:>8}  {}",
+            line.receipt.date,
+            line.item.unit_price,
+            line.item.quantity.normalize(),
+            money(line.item.total),
+            line.item.name
+        ));
+    }
+    lines.push(String::new());
+    lines.push(format!(
+        "{}, {} BYN",
+        count(found.lines.len(), "line"),
+        money(found.total)
+    ));
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::common::models::{Account, TransactionKind};
+    use crate::common::services::analytics_service as analytics;
     use chrono::NaiveDate;
     use rust_decimal::dec;
 
@@ -244,6 +414,7 @@ mod tests {
 
     #[test]
     fn test_render_unconverted() {
+        let _guard = super::super::style::lock_style();
         let expenses = vec![Expense {
             id: uuid::Uuid::new_v4(),
             user_id: uuid::Uuid::new_v4(),
@@ -396,5 +567,318 @@ Amounts are in USD; add 'native' for original currencies.";
         assert!(out.contains("2026-11-02"));
         assert!(out.contains("11.51"));
         assert!(out.contains("Payment card"));
+    }
+
+    fn date(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    fn item(
+        name: &str,
+        unit_price: rust_decimal::Decimal,
+        quantity: rust_decimal::Decimal,
+        total: rust_decimal::Decimal,
+    ) -> crate::common::models::ReceiptItem {
+        crate::common::models::ReceiptItem {
+            receipt_id: uuid::Uuid::new_v4(),
+            position: 0,
+            code: "1000001".into(),
+            name: name.into(),
+            unit_price,
+            quantity,
+            discount: dec!(0),
+            total,
+        }
+    }
+
+    fn base_receipt() -> Receipt {
+        Receipt {
+            id: uuid::Uuid::new_v4(),
+            user_id: uuid::Uuid::new_v4(),
+            expense_id: None,
+            date: NaiveDate::from_ymd_opt(2026, 11, 2).unwrap(),
+            total: dec!(11.51),
+            currency: "BYN".into(),
+            account: Account::PaymentCard,
+            fiscal_id: "0000000000000000000000A1".into(),
+            items: vec![],
+        }
+    }
+
+    fn expense_with(description: &str, category: &str) -> Expense {
+        Expense {
+            id: uuid::Uuid::new_v4(),
+            user_id: uuid::Uuid::new_v4(),
+            date: NaiveDate::from_ymd_opt(2026, 12, 14).unwrap(),
+            account: Account::PaymentCard,
+            category: category.into(),
+            amount: dec!(4.23),
+            kind: TransactionKind::Expense,
+            currency: "BYN".into(),
+            amount_usd: None,
+            description: description.into(),
+        }
+    }
+
+    fn journal_receipts(attached: &Expense, bare: &Expense) -> Vec<Receipt> {
+        vec![
+            Receipt { date: date("2026-12-14"), total: dec!(4.23), account: Account::PaymentCard, expense_id: Some(attached.id), items: vec![
+                item("Яблоко РБ 1кг", dec!(1.16), dec!(1.072), dec!(1.24)),
+                item("Риет-салат \"САМОЕ ВРЕМЯ\"(ветч/сыр)140г", dec!(2.99), dec!(1), dec!(2.99)),
+            ], ..base_receipt() },
+            Receipt { date: date("2026-12-14"), total: dec!(1.39), account: Account::Cash, expense_id: Some(bare.id), items: vec![
+                item("ХЛЕБЦЫ ПОЛОЦКИЕ РЖАН.ЭКСТРУЗИОННЫЕ.80Г", dec!(1.39), dec!(1.000), dec!(1.39)),
+            ], ..base_receipt() },
+        ]
+    }
+
+    const JOURNAL_DAY: &str = "2026-12-14  2 receipts  5.62 BYN";
+    const JOURNAL_TOTALS: &str = "2 receipts, 3 items, 5.62 BYN";
+    const JOURNAL_LINES: &str = "      4.23 BYN  Payment card  Euroopt  Food
+        1.16 x 1.072      1.24  Яблоко РБ 1кг
+        2.99 x 1          2.99  Риет-салат \"САМОЕ ВРЕМЯ\"(ветч/сыр)140г
+      1.39 BYN  Cash          House
+        1.39 x 1          1.39  ХЛЕБЦЫ ПОЛОЦКИЕ РЖАН.ЭКСТРУЗИОННЫЕ.80Г";
+    const RANKING_HEADER: &str = "  Qty  Bought    Amount  Share   Product";
+
+    fn render_journal(
+        receipts: &[Receipt],
+        expenses: &HashMap<uuid::Uuid, &Expense>,
+        from: Option<NaiveDate>,
+        to: Option<NaiveDate>,
+    ) -> String {
+        render_item_journal(&analytics::journal(receipts), expenses, from, to)
+    }
+
+    fn two_expenses<'a>(attached: &'a Expense, bare: &'a Expense) -> HashMap<uuid::Uuid, &'a Expense> {
+        HashMap::from([(attached.id, attached), (bare.id, bare)])
+    }
+
+    #[test]
+    fn test_range_label() {
+        let (from, to) = (date("2026-12-01"), date("2026-12-31"));
+        assert_eq!(range_label(None, None), "for all dates");
+        assert_eq!(range_label(Some(from), None), "from 2026-12-01");
+        assert_eq!(range_label(None, Some(to)), "until 2026-12-31");
+        assert_eq!(range_label(Some(from), Some(to)), "2026-12-01 - 2026-12-31");
+        assert_eq!(range_label(Some(to), Some(to)), "2026-12-31");
+    }
+
+    #[test]
+    fn test_money_rounds_and_counts() {
+        assert_eq!(money(dec!(1.016)), "1.02");
+        assert_eq!(money(dec!(5)), "5.00");
+        assert_eq!(money(dec!(38.20)), "38.20");
+        assert_eq!(count(1, "receipt"), "1 receipt");
+        assert_eq!(count(2, "receipt"), "2 receipts");
+    }
+
+    #[test]
+    fn test_render_item_journal() {
+        let _guard = super::super::style::lock_style();
+        let attached = expense_with("Euroopt", "Food");
+        let bare = expense_with("", "House");
+        let receipts = journal_receipts(&attached, &bare);
+        let expenses = two_expenses(&attached, &bare);
+        let out = render_journal(&receipts, &expenses, Some(date("2026-12-14")), Some(date("2026-12-14")));
+        assert_eq!(
+            out,
+            format!("Receipts 2026-12-14\n\n{JOURNAL_DAY}\n{JOURNAL_LINES}\n\n{JOURNAL_TOTALS}")
+        );
+    }
+
+    #[test]
+    fn test_render_item_journal_range_titles() {
+        let _guard = super::super::style::lock_style();
+        let attached = expense_with("Euroopt", "Food");
+        let bare = expense_with("", "House");
+        let receipts = journal_receipts(&attached, &bare);
+        let expenses = two_expenses(&attached, &bare);
+        assert!(render_journal(&receipts, &expenses, Some(date("2026-12-01")), None).starts_with("Receipts from 2026-12-01\n"));
+        assert!(render_journal(&receipts, &expenses, None, Some(date("2026-12-31"))).starts_with("Receipts until 2026-12-31\n"));
+        assert!(render_journal(&receipts, &expenses, None, None).starts_with("Receipts for all dates\n"));
+        assert!(render_journal(&receipts, &expenses, Some(date("2026-12-01")), Some(date("2026-12-31"))).starts_with("Receipts 2026-12-01 - 2026-12-31\n"));
+    }
+
+    #[test]
+    fn test_render_item_journal_pending_and_colored() {
+        let _guard = super::super::style::lock_style();
+        let attached = expense_with("Euroopt", "Food");
+        let bare = expense_with("", "House");
+        let mut receipts = journal_receipts(&attached, &bare);
+        receipts[1].expense_id = None;
+        let expenses = two_expenses(&attached, &bare);
+        let plain = render_journal(&receipts, &expenses, None, None);
+        assert_eq!(
+            plain,
+            format!(
+                "Receipts for all dates\n\n{JOURNAL_DAY}\n{}\n\n{JOURNAL_TOTALS} (1 pending, 1.39 BYN)",
+                JOURNAL_LINES.replace("House", "pending")
+            )
+        );
+
+        super::super::style::set_for_test(true);
+        let colored = render_journal(&receipts, &expenses, None, None);
+        super::super::style::set_for_test(false);
+        assert_eq!(
+            colored,
+            format!(
+                "Receipts for all dates\n\n\x1b[1m{JOURNAL_DAY}\x1b[0m\n{}\n\n\x1b[1m{JOURNAL_TOTALS} (1 pending, 1.39 BYN)\x1b[0m",
+                JOURNAL_LINES.replace("House", "\x1b[90mpending\x1b[0m")
+            )
+        );
+    }
+
+    #[test]
+    fn test_render_item_journal_keeps_price_precision_and_normalizes_quantity() {
+        let _guard = super::super::style::lock_style();
+        let attached = expense_with("Euroopt", "Food");
+        let name = format!("{}МОЛОКО ПИТ.УЛЬТРАПАСТ.ЯСЬ БЕЛОУС 3.2% 1Л", "X".repeat(30));
+        assert_eq!(name.chars().count(), 70);
+        let receipts = [Receipt { date: date("2026-12-14"), total: dec!(1.66), account: Account::PaymentCard, expense_id: Some(attached.id), items: vec![
+            item(&name, dec!(0.829), dec!(2.000), dec!(1.66)),
+        ], ..base_receipt() }];
+        let expenses = HashMap::from([(attached.id, &attached)]);
+        let out = render_journal(&receipts, &expenses, None, None);
+        assert_eq!(
+            out,
+            format!(
+                "Receipts for all dates\n\n2026-12-14  1 receipt  1.66 BYN\n      1.66 BYN  Payment card  Euroopt  Food\n       0.829 x 2          1.66  {name}\n\n1 receipt, 1 item, 1.66 BYN"
+            )
+        );
+    }
+
+    #[test]
+    fn test_render_item_journal_without_an_expense_omits_the_details() {
+        let _guard = super::super::style::lock_style();
+        let attached = expense_with("Euroopt", "Food");
+        let bare = expense_with("", "House");
+        let receipts = journal_receipts(&attached, &bare);
+        let out = render_journal(&receipts, &HashMap::new(), None, None);
+        assert!(out.contains("\n      4.23 BYN  Payment card\n"), "{out}");
+        assert!(out.contains("\n      1.39 BYN  Cash\n"), "{out}");
+        assert!(!out.contains("pending"), "{out}");
+    }
+
+    #[test]
+    fn test_render_item_journal_separates_days() {
+        let _guard = super::super::style::lock_style();
+        let mut receipts = journal_receipts(&expense_with("Euroopt", "Food"), &expense_with("", "House"));
+        receipts[1].date = date("2026-12-15");
+        let out = render_journal(&receipts, &HashMap::new(), None, None);
+        assert_eq!(out.lines().filter(|line| line.is_empty()).count(), 3, "{out}");
+        assert!(out.contains("\n2026-12-14  1 receipt  4.23 BYN\n"), "{out}");
+        assert!(out.contains("\n\n2026-12-15  1 receipt  1.39 BYN\n"), "{out}");
+        assert!(out.ends_with("\n\n2 receipts, 3 items, 5.62 BYN"), "{out}");
+    }
+
+    #[test]
+    fn test_render_top_products() {
+        let _guard = super::super::style::lock_style();
+        let name = "МОЛОКО ПИТ.УЛЬТРАПАСТ.ЯСЬ БЕЛОУС 3.2% 1Л";
+        let top = |total_products| analytics::TopProducts {
+            products: vec![analytics::ProductTotal {
+                name: name.into(),
+                quantity: dec!(4.000),
+                purchases: 2,
+                amount: dec!(11.96),
+                share: dec!(14.2),
+            }],
+            total_products,
+            shown_amount: dec!(38.20),
+            total_amount: dec!(84.10),
+        };
+        let (from, to) = (Some(date("2026-12-01")), Some(date("2026-12-31")));
+        assert_eq!(
+            render_top_products(&top(87), Some("молоко"), from, to),
+            format!(
+                "Top products matching \"молоко\" 2026-12-01 - 2026-12-31\n\n{RANKING_HEADER}\n    4       2     11.96   14.2%  {name}\n\nTop 1 of 87 products, 38.20 of 84.10 BYN"
+            )
+        );
+        let single = analytics::TopProducts {
+            total_products: 1,
+            shown_amount: dec!(11.96),
+            total_amount: dec!(11.96),
+            ..top(1)
+        };
+        assert_eq!(
+            render_top_products(&single, None, from, to),
+            format!(
+                "Top products 2026-12-01 - 2026-12-31\n\n{RANKING_HEADER}\n    4       2     11.96   14.2%  {name}\n\n1 product, 11.96 BYN"
+            )
+        );
+        assert!(render_top_products(&top(87), None, None, None).starts_with("Top products for all dates\n"));
+        assert!(render_top_products(&top(87), Some("молоко"), None, None).starts_with("Top products matching \"молоко\" for all dates\n"));
+
+        super::super::style::set_for_test(true);
+        let colored = render_top_products(&top(87), None, None, None);
+        super::super::style::set_for_test(false);
+        assert_eq!(
+            colored,
+            format!("Top products for all dates\n\n\x1b[1m{RANKING_HEADER}\x1b[0m\n    4       2     11.96   14.2%  {name}\n\nTop 1 of 87 products, 38.20 of 84.10 BYN")
+        );
+    }
+
+    #[test]
+    fn test_render_top_products_wide_cells() {
+        let _guard = super::super::style::lock_style();
+        let product = |name: &str, quantity, bought, amount, share| analytics::ProductTotal {
+            name: name.into(),
+            quantity,
+            purchases: bought,
+            amount,
+            share,
+        };
+        let top = analytics::TopProducts {
+            products: vec![
+                product("А", dec!(1000.5), 1234, dec!(123456.789), dec!(100)),
+                product("Б", dec!(0.075), 1, dec!(0), dec!(0.05)),
+            ],
+            total_products: 2,
+            shown_amount: dec!(123456.79),
+            total_amount: dec!(123456.79),
+        };
+        assert_eq!(
+            render_top_products(&top, None, None, None),
+            format!("Top products for all dates\n\n{RANKING_HEADER}\n1000.5    1234  123456.79  100.0%  А\n0.075       1      0.00    0.0%  Б\n\n2 products, 123456.79 BYN")
+        );
+    }
+
+    #[test]
+    fn test_render_found_items() {
+        let _guard = super::super::style::lock_style();
+        let mut receipt = base_receipt();
+        receipt.date = date("2026-12-03");
+        receipt.items = vec![
+            item("МОЛОКО ПИТ.УЛЬТРАПАСТ.ЯСЬ БЕЛОУС 3.2% 1Л", dec!(2.98), dec!(1), dec!(2.98)),
+            item("ХЛЕБЦЫ", dec!(1.39), dec!(1.000), dec!(1.39)),
+        ];
+        let second = Receipt { date: date("2026-12-05"), items: vec![
+            item("МОЛОКО ДЕТ.ДЕПИ 3.2% 250МЛ", dec!(0.82), dec!(1.000), dec!(0.82)),
+        ], ..base_receipt() };
+        let receipts = [receipt, second];
+        let out = render_found_items(&analytics::find_items(&receipts, "молоко"), "молоко", Some(date("2026-12-01")), Some(date("2026-12-31")));
+        assert_eq!(
+            out,
+            concat!(
+                "Items matching \"молоко\" 2026-12-01 - 2026-12-31\n",
+                "\n",
+                "2026-12-03      2.98 x 1          2.98  МОЛОКО ПИТ.УЛЬТРАПАСТ.ЯСЬ БЕЛОУС 3.2% 1Л\n",
+                "2026-12-05      0.82 x 1          0.82  МОЛОКО ДЕТ.ДЕПИ 3.2% 250МЛ\n",
+                "\n",
+                "2 lines, 3.80 BYN",
+            )
+        );
+        let out = render_found_items(&analytics::find_items(&receipts, "дет"), "дет", None, None);
+        assert_eq!(
+            out,
+            concat!(
+                "Items matching \"дет\" for all dates\n",
+                "\n",
+                "2026-12-05      0.82 x 1          0.82  МОЛОКО ДЕТ.ДЕПИ 3.2% 250МЛ\n",
+                "\n",
+                "1 line, 0.82 BYN",
+            )
+        );
     }
 }
