@@ -1,9 +1,10 @@
 use chrono::{Datelike, Duration, Months, NaiveDate};
 use rust_decimal::{Decimal, dec};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use uuid::Uuid;
 
 use crate::common::error::{AppError, AppResult};
-use crate::common::models::{Expense, TransactionKind};
+use crate::common::models::{Expense, Receipt, ReceiptItem, TransactionKind};
 use crate::common::models::dto::{
     AccountBreakdown, CategoryBreakdown, SummaryResponse, TimelinePoint,
 };
@@ -199,10 +200,156 @@ fn monday_of(date: NaiveDate) -> NaiveDate {
     date - Duration::days(date.weekday().num_days_from_monday() as i64)
 }
 
+pub struct ItemMatch<'a> {
+    pub receipt: &'a Receipt,
+    pub item: &'a ReceiptItem,
+}
+
+pub struct DayGroup<'a> {
+    pub date: NaiveDate,
+    pub receipts: Vec<&'a Receipt>,
+    pub total: Decimal,
+}
+
+pub struct ItemJournal<'a> {
+    pub days: Vec<DayGroup<'a>>,
+    pub receipts: usize,
+    pub items: usize,
+    pub total: Decimal,
+    pub pending: usize,
+    pub pending_total: Decimal,
+}
+
+pub fn journal(receipts: &[Receipt]) -> ItemJournal<'_> {
+    let mut out = ItemJournal {
+        days: Vec::new(),
+        receipts: receipts.len(),
+        items: 0,
+        total: Decimal::ZERO,
+        pending: 0,
+        pending_total: Decimal::ZERO,
+    };
+    for day in receipts.chunk_by(|a, b| a.date == b.date) {
+        out.items += day.iter().map(|r| r.items.len()).sum::<usize>();
+        for receipt in day {
+            out.total += receipt.total;
+            if receipt.expense_id.is_none() {
+                out.pending += 1;
+                out.pending_total += receipt.total;
+            }
+        }
+        out.days.push(DayGroup {
+            date: day[0].date,
+            receipts: day.iter().collect(),
+            total: day.iter().map(|r| r.total).sum(),
+        });
+    }
+    out
+}
+
+pub struct FoundItems<'a> {
+    pub lines: Vec<ItemMatch<'a>>,
+    pub total: Decimal,
+}
+
+pub fn find_items<'a>(receipts: &'a [Receipt], needle: &str) -> FoundItems<'a> {
+    let mut total = Decimal::ZERO;
+    let lines = item_lines(receipts, Some(needle))
+        .inspect(|line| total += line.item.total)
+        .collect();
+    FoundItems { lines, total }
+}
+
+pub struct ProductTotal {
+    pub name: String,
+    pub quantity: Decimal,
+    pub purchases: usize,
+    pub amount: Decimal,
+    pub share: Decimal,
+}
+
+pub struct TopProducts {
+    pub products: Vec<ProductTotal>,
+    pub total_products: usize,
+    pub shown_amount: Decimal,
+    pub total_amount: Decimal,
+}
+
+#[derive(Default)]
+struct ProductCount {
+    name: String,
+    quantity: Decimal,
+    purchases: usize,
+    amount: Decimal,
+    last_receipt: Option<Uuid>,
+}
+
+pub fn top_products(receipts: &[Receipt], needle: Option<&str>, limit: usize) -> TopProducts {
+    let mut counts: BTreeMap<String, ProductCount> = BTreeMap::new();
+    let mut total_amount = Decimal::ZERO;
+    for line in item_lines(receipts, needle) {
+        total_amount += line.item.total;
+        let count = counts
+            .entry(line.item.name.to_lowercase())
+            .or_insert_with(|| ProductCount {
+                name: line.item.name.clone(),
+                ..Default::default()
+            });
+        if count.last_receipt != Some(line.receipt.id) {
+            count.purchases += 1;
+            count.last_receipt = Some(line.receipt.id);
+        }
+        count.quantity += line.item.quantity;
+        count.amount += line.item.total;
+    }
+
+    let total_products = counts.len();
+    let mut products: Vec<ProductTotal> = counts
+        .into_values()
+        .map(|count| {
+            let share = if total_amount > Decimal::ZERO {
+                (count.amount / total_amount * dec!(100)).round_dp(1)
+            } else {
+                Decimal::ZERO
+            };
+            ProductTotal {
+                name: count.name,
+                quantity: count.quantity,
+                purchases: count.purchases,
+                amount: count.amount,
+                share,
+            }
+        })
+        .collect();
+    products.sort_by(|a, b| b.amount.cmp(&a.amount).then_with(|| a.name.cmp(&b.name)));
+    products.truncate(limit);
+    let shown_amount = products.iter().map(|p| p.amount).sum();
+    TopProducts {
+        products,
+        total_products,
+        shown_amount,
+        total_amount,
+    }
+}
+
+fn item_lines<'a>(
+    receipts: &'a [Receipt],
+    needle: Option<&str>,
+) -> impl Iterator<Item = ItemMatch<'a>> + 'a {
+    let needle = needle.map(str::to_lowercase);
+    receipts
+        .iter()
+        .flat_map(|receipt| receipt.items.iter().map(move |item| ItemMatch { receipt, item }))
+        .filter(move |line| match needle.as_deref() {
+            Some(needle) => line.item.name.to_lowercase().contains(needle),
+            None => true,
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::models::Account;
+    use crate::common::models::{Account, Receipt, ReceiptItem};
 
     fn make_expense(
         date: &str,
@@ -531,5 +678,138 @@ mod tests {
             period_bounds(GroupBy::Month, false, date("2026-02-10")).unwrap(),
             (date("2026-02-01"), date("2026-02-28"))
         );
+    }
+
+    fn item(
+        name: &str,
+        unit_price: Decimal,
+        quantity: Decimal,
+        total: Decimal,
+    ) -> ReceiptItem {
+        ReceiptItem {
+            receipt_id: uuid::Uuid::new_v4(),
+            position: 0,
+            code: String::new(),
+            name: name.into(),
+            unit_price,
+            quantity,
+            discount: Decimal::ZERO,
+            total,
+        }
+    }
+
+    fn receipt(day: &str, total: Decimal, attached: bool, items: Vec<ReceiptItem>) -> Receipt {
+        Receipt {
+            id: uuid::Uuid::new_v4(),
+            user_id: uuid::Uuid::new_v4(),
+            expense_id: attached.then(uuid::Uuid::new_v4),
+            date: date(day),
+            total,
+            currency: "BYN".into(),
+            account: Account::Cash,
+            fiscal_id: String::new(),
+            items,
+        }
+    }
+
+    #[test]
+    fn test_journal_groups_days_and_counts_pending() {
+        let receipts = [
+            receipt("2026-12-13", dec!(10.94), true, vec![item("П/Ф ЦЫПЛ.", dec!(16.99), dec!(0.644), dec!(10.94))]),
+            receipt("2026-12-14", dec!(4.23), true, vec![item("Яблоко", dec!(1.16), dec!(1.072), dec!(1.24)), item("Риет", dec!(2.99), dec!(1), dec!(2.99))]),
+            receipt("2026-12-14", dec!(1.39), false, vec![item("ХЛЕБЦЫ", dec!(1.39), dec!(1.000), dec!(1.39))]),
+        ];
+        let result = journal(&receipts);
+        assert_eq!(result.days.iter().map(|d| d.date).collect::<Vec<_>>(), [date("2026-12-13"), date("2026-12-14")]);
+        assert_eq!(result.days[0].receipts.len(), 1);
+        assert_eq!(result.days[0].total, dec!(10.94));
+        assert_eq!(result.days[1].receipts.len(), 2);
+        assert_eq!(result.days[1].total, dec!(5.62));
+        assert_eq!((result.receipts, result.items), (3, 4));
+        assert_eq!(result.total, dec!(16.56));
+        assert_eq!((result.pending, result.pending_total), (1, dec!(1.39)));
+    }
+
+    #[test]
+    fn test_journal_is_empty_without_receipts() {
+        let result = journal(&[]);
+        assert!(result.days.is_empty());
+        assert_eq!(result.total, Decimal::ZERO);
+    }
+
+    #[test]
+    fn test_find_items_matches_case_insensitively() {
+        let receipts = [receipt("2026-12-14", dec!(4), true, vec![
+            item("МОЛОКО ДЕТ.ДЕПИ 3.2% 250МЛ", dec!(0.82), dec!(1.000), dec!(0.82)),
+            item("Молоко Пит. 1Л", dec!(2.98), dec!(1.000), dec!(2.98)),
+            item("ХЛЕБЦЫ", dec!(1.39), dec!(1.000), dec!(1.39)),
+        ])];
+        let result = find_items(&receipts, "молОко");
+        assert_eq!(result.lines.len(), 2);
+        assert_eq!(result.lines[0].item.name, "МОЛОКО ДЕТ.ДЕПИ 3.2% 250МЛ");
+        assert_eq!(result.lines[0].receipt.id, receipts[0].id);
+        assert_eq!(result.total, dec!(3.80));
+        assert!(find_items(&receipts, "zzz").lines.is_empty());
+        assert_eq!(find_items(&receipts, "zzz").total, Decimal::ZERO);
+    }
+
+    #[test]
+    fn test_top_products_merges_names_ignoring_case() {
+        let receipts = [
+            receipt("2026-12-01", dec!(1), true, vec![item("МОЛОКО 1Л", dec!(1), dec!(1.000), dec!(1))]),
+            receipt("2026-12-02", dec!(1), true, vec![item("молоко 1л", dec!(1), dec!(1.000), dec!(1))]),
+            receipt("2026-12-03", dec!(1), false, vec![item("Молоко 1Л", dec!(1), dec!(1.000), dec!(1))]),
+        ];
+        let result = top_products(&receipts, None, 10);
+        assert_eq!(result.products.len(), 1);
+        assert_eq!(result.products[0].name, "МОЛОКО 1Л");
+        assert_eq!(result.products[0].quantity, dec!(3));
+        assert_eq!(result.products[0].purchases, 3);
+        assert_eq!(result.products[0].amount, dec!(3));
+        assert_eq!(result.products[0].share, dec!(100));
+        assert_eq!((result.total_products, result.total_amount), (1, dec!(3)));
+    }
+
+    #[test]
+    fn test_top_products_counts_distinct_receipts() {
+        let receipts = [receipt("2026-12-14", dec!(1.64), true, vec![
+            item("МОЛОКО", dec!(0.82), dec!(1.000), dec!(0.82)),
+            item("МОЛОКО", dec!(0.82), dec!(1.000), dec!(0.82)),
+        ])];
+        let result = top_products(&receipts, None, 10);
+        assert_eq!((result.products[0].quantity, result.products[0].purchases), (dec!(2), 1));
+    }
+
+    #[test]
+    fn test_top_products_limit_share_and_totals() {
+        let receipts = [receipt("2026-12-14", dec!(22.40), true, vec![
+            item("Г", dec!(10.94), dec!(1.000), dec!(10.94)),
+            item("А", dec!(2.98), dec!(1.000), dec!(2.98)),
+            item("В", dec!(4.99), dec!(1.000), dec!(4.99)),
+            item("Б", dec!(3.49), dec!(1.000), dec!(3.49)),
+        ])];
+        let result = top_products(&receipts, None, 3);
+        assert_eq!(result.products.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Г", "В", "Б"]);
+        assert_eq!(result.products.iter().map(|p| p.share).collect::<Vec<_>>(), [dec!(48.8), dec!(22.3), dec!(15.6)]);
+        assert_eq!((result.total_products, result.shown_amount, result.total_amount), (4, dec!(19.42), dec!(22.40)));
+    }
+
+    #[test]
+    fn test_top_products_ties_sort_by_name_and_needle_filters() {
+        let receipts = [receipt("2026-12-14", dec!(2), true, vec![item("Б", dec!(1), dec!(1), dec!(1)), item("А", dec!(1), dec!(1), dec!(1))])];
+        assert_eq!(top_products(&receipts, None, 10).products.len(), 2);
+        assert_eq!(top_products(&receipts, None, 10).products[0].name, "А");
+        let filtered = top_products(&receipts, Some("а"), 10);
+        assert_eq!(filtered.products[0].name, "А");
+        assert_eq!(filtered.products[0].share, dec!(100));
+        assert_eq!((filtered.total_products, filtered.total_amount, filtered.shown_amount), (1, dec!(1), dec!(1)));
+        assert!(top_products(&receipts, Some("zzz"), 10).products.is_empty());
+    }
+
+    #[test]
+    fn test_top_products_without_lines_has_zero_share_total() {
+        let result = top_products(&[], None, 10);
+        assert!(result.products.is_empty());
+        assert_eq!((result.total_products, result.total_amount), (0, Decimal::ZERO));
     }
 }
