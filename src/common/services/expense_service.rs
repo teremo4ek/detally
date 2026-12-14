@@ -60,8 +60,22 @@ pub async fn import_bytes(
     user_id: Uuid,
     data: &[u8],
 ) -> AppResult<(UploadOutcome, ConversionReport)> {
+    import_bytes_with(state, user_id, data, super::receipt_service::extract_image_text).await
+}
+
+async fn import_bytes_with(
+    state: &AppState,
+    user_id: Uuid,
+    data: &[u8],
+    ocr: impl Fn(&[u8]) -> AppResult<String>,
+) -> AppResult<(UploadOutcome, ConversionReport)> {
     let outcome = if data.starts_with(b"%PDF-") {
         let report = super::receipt_service::import_receipt(state, user_id, data).await?;
+        UploadOutcome::Receipt(report)
+    } else if super::receipt_service::looks_like_image(data) {
+        // before the HTML check: looks_like_html scans the whole payload for <pre
+        let text = ocr(data)?;
+        let report = super::receipt_service::import_receipt_text(state, user_id, &text).await?;
         UploadOutcome::Receipt(report)
     } else if super::receipt_service::looks_like_html(data) {
         let html = std::str::from_utf8(data)
@@ -1101,5 +1115,58 @@ date,account,category,amount,currency,converted amount,currency,description
             panic!("expected receipt outcome");
         };
         assert_eq!(report.status, ReceiptStatus::Duplicate);
+    }
+
+    const OCR_TEXT: &str = "1000001\nЯблоко РБ 1кг\n1.16 x 1.072 1.24\n\
+2000002\nХлеб\n1.00 x1 1.00\n\
+3000003\nМолоко\n2.00 x1 2.00\n\
+4000004\nСыр\n7.27 x1 7.27\n\
+ИТОГО К ОПЛАТЕ 11.51\n02-11-2026 18:34\nУИ: 0000000000000000000000B1\n";
+
+    #[tokio::test]
+    async fn test_import_bytes_image_routes_through_ocr() {
+        for magic in [
+            &b"\xFF\xD8\xFF\xE0"[..],
+            &b"\x89PNG\r\n\x1A\n"[..],
+            &b"RIFF\x00\x00\x00\x00WEBP"[..],
+            &b"\x00\x00\x00\x18ftypheic"[..],
+        ] {
+            let (state, user_id) = registered_state().await;
+            let image = [magic, b" payload"].concat();
+            let expected = image.clone();
+            let (outcome, _) = import_bytes_with(&state, user_id, &image, move |bytes| {
+                assert_eq!(bytes, expected.as_slice());
+                Ok(OCR_TEXT.to_string())
+            })
+            .await
+            .unwrap();
+            let UploadOutcome::Receipt(report) = outcome else {
+                panic!("expected receipt outcome");
+            };
+            assert_eq!(report.status, ReceiptStatus::Pending);
+            assert_eq!(report.item_count, 4);
+            assert_eq!(report.total, dec!(11.51));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_import_bytes_image_ocr_error_writes_nothing() {
+        let (state, user_id) = registered_state().await;
+        let err = import_bytes_with(&state, user_id, b"\xFF\xD8\xFF\xE0 payload", |_| {
+            Err(AppError::BadRequest(
+                "detally-ocr failed (exit status: 3): no text recognized".into(),
+            ))
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, AppError::BadRequest(ref msg) if msg.contains("no text recognized")),
+            "{err:?}"
+        );
+        let receipts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM receipts")
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+        assert_eq!(receipts, 0);
     }
 }

@@ -579,6 +579,22 @@ async fn test_upload_html_receipt() {
     assert_eq!(items[0]["quantity"].as_str().unwrap(), "1.000");
 }
 
+#[tokio::test]
+#[ignore = "needs the built detally-ocr engine (macOS)"]
+async fn live_ocr_web_upload_photo_receipt() {
+    let (app, state) = common::create_test_app_with_state().await;
+    let (token, _user_id) = common::register_and_login(&state).await;
+    let image = include_bytes!("fixtures/check_photo.png");
+
+    let body = upload_bytes(&app, &token, "check_photo.png", "image/png", image).await;
+
+    assert_eq!(body["status"].as_str().unwrap(), "pending");
+    assert_eq!(body["date"].as_str().unwrap(), "2026-11-02");
+    assert_eq!(body["total"].as_str().unwrap(), "11.51");
+    assert_eq!(body["currency"].as_str().unwrap(), "BYN");
+    assert_eq!(body["item_count"].as_u64().unwrap(), 4);
+}
+
 async fn post_receipt_url(
     app: &axum::Router,
     token: &str,

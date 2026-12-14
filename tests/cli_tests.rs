@@ -71,6 +71,14 @@ fn html_fixture_path() -> String {
         .to_string()
 }
 
+fn photo_fixture_path() -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/check_photo.png")
+        .to_str()
+        .unwrap()
+        .to_string()
+}
+
 fn receipt_match_fixture_path() -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/receipt_match.csv")
@@ -226,6 +234,20 @@ async fn cli_upload_html_receipt_pending() {
     assert!(stdout.contains("2026-09-15"));
     assert!(stdout.contains("13.76"));
     cleanup_db(&db_path);
+}
+
+#[test]
+#[ignore = "needs the built detally-ocr engine (macOS)"]
+fn live_ocr_cli_upload_photo_receipt() {
+    let script = format!(
+        "2\nuser@example.com\npassword123\nupload {}\nexit\n",
+        photo_fixture_path()
+    );
+    let (stdout, _stderr, code) = run_cli(&["cli"], &script);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains(
+        "No matching expense for receipt 2026-11-02, 11.51 BYN — saved as pending, will attach when the CSV row is imported"
+    ));
 }
 
 #[tokio::test]

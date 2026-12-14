@@ -13,40 +13,54 @@ use crate::common::models::receipt::{
 use crate::common::models::Account;
 use crate::common::state::AppState;
 
-const MULTIPLIERS: [&str; 5] = ["х", "Х", "x", "X", "*"];
+const MULTIPLIERS: [&str; 6] = ["х", "Х", "x", "X", "*", "×"];
+const QR_PREFIX: &str = "QR ";
+const DOCUMENT_LABEL: &str = "док";
+const TOTAL_LABEL: &str = "итого к оплате";
+const CARD_LINE_LABEL: &str = "банккарта";
 const CURRENCY: &str = "BYN";
+// baked at build time: the OCR engine lives in the project folder and is never looked up on PATH
+const OCR_PROGRAM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tools/detally-ocr/detally-ocr");
 
-fn extract_pdf_text(pdf: &[u8]) -> AppResult<String> {
-    let mut child = Command::new("pdftotext")
-        .args(["-layout", "-", "-"])
+fn run_text_extractor(program: &str, args: &[&str], input: &[u8]) -> AppResult<String> {
+    let mut child = Command::new(program)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| AppError::Internal(format!("cannot spawn pdftotext: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("cannot spawn {program}: {e}")))?;
 
-    // a broken pipe here means pdftotext rejected the input and exited early
+    // a broken pipe here means the program rejected the input and exited early
     child
         .stdin
         .take()
         .unwrap()
-        .write_all(pdf)
-        .map_err(|e| AppError::BadRequest(format!("pdftotext did not accept the file: {e}")))?;
+        .write_all(input)
+        .map_err(|e| AppError::BadRequest(format!("{program} did not accept the file: {e}")))?;
 
     let output = child
         .wait_with_output()
-        .map_err(|e| AppError::Internal(format!("pdftotext wait failed: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("{program} wait failed: {e}")))?;
 
     if !output.status.success() {
         return Err(AppError::BadRequest(format!(
-            "pdftotext failed ({}): {}",
+            "{program} failed ({}): {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
 
     String::from_utf8(output.stdout)
-        .map_err(|_| AppError::BadRequest("pdftotext output is not UTF-8".into()))
+        .map_err(|_| AppError::BadRequest(format!("{program} output is not UTF-8")))
+}
+
+fn extract_pdf_text(pdf: &[u8]) -> AppResult<String> {
+    run_text_extractor("pdftotext", &["-layout", "-", "-"], pdf)
+}
+
+pub fn extract_image_text(image: &[u8]) -> AppResult<String> {
+    run_text_extractor(OCR_PROGRAM, &[], image)
 }
 
 fn extract_html_text(html: &str) -> AppResult<String> {
@@ -200,44 +214,59 @@ impl PricedItem {
 }
 
 enum State {
-    Idle(Option<String>),
+    Idle(Vec<String>),
     ExpectName(String),
     ExpectPrice { code: String, name: String },
     ExpectDiscount(PricedItem),
 }
 
-fn idle_state(line: &str, candidate: Option<String>) -> State {
+fn idle_state(line: &str, mut name_lines: Vec<String>) -> State {
     if is_item_code(line) {
         return State::ExpectName(line.to_string());
     }
-    if let Some((unit_price, quantity, line_total)) = parse_price_line(line) {
+    let price = parse_coded_price_line(line)
+        .or_else(|| parse_price_line(line).map(|(p, q, t)| (String::new(), p, q, t)));
+    if let Some((code, unit_price, quantity, line_total)) = price {
+        // coded price lines belong to the wrapped-name layout; codeless ones
+        // keep only the last line because Sosedi prints a column header above item 1
+        let name = if code.is_empty() {
+            name_lines.pop()
+        } else if name_lines.is_empty() {
+            None
+        } else {
+            Some(name_lines.join(" "))
+        };
         // a stray price line (e.g. pdftotext line-wrap) must not reject the
-        // whole receipt; genuinely broken codeless blocks still fail the total check
-        if let Some(name) = candidate {
+        // whole receipt; genuinely broken blocks still fail the total check
+        if let Some(name) = name {
             return State::ExpectDiscount(PricedItem {
-                code: String::new(),
+                code,
                 name,
                 unit_price,
                 quantity,
                 line_total,
             });
         }
-        return State::Idle(None);
+        return State::Idle(Vec::new());
     }
-    State::Idle(Some(line.to_string()))
+    if is_document_line(line) {
+        return State::Idle(Vec::new());
+    }
+    name_lines.push(line.to_string());
+    State::Idle(name_lines)
 }
 
 pub fn parse_receipt(text: &str) -> AppResult<ParsedReceipt> {
     let mut items: Vec<ParsedItem> = Vec::new();
     let mut total = None;
 
-    let mut state = State::Idle(None);
+    let mut state = State::Idle(Vec::new());
     for raw in text.lines() {
         let line = raw.trim();
-        if line.is_empty() {
+        if line.is_empty() || is_rule_line(line) {
             continue;
         }
-        if line.contains("ИТОГО К ОПЛАТЕ") {
+        if line.to_lowercase().contains(TOTAL_LABEL) {
             if let State::ExpectDiscount(item) = state {
                 items.push(item.finish(Decimal::ZERO));
             }
@@ -250,7 +279,7 @@ pub fn parse_receipt(text: &str) -> AppResult<ParsedReceipt> {
             break;
         }
         state = match state {
-            State::Idle(candidate) => idle_state(line, candidate),
+            State::Idle(name_lines) => idle_state(line, name_lines),
             State::ExpectName(code) => State::ExpectPrice {
                 code,
                 name: line.to_string(),
@@ -274,11 +303,11 @@ pub fn parse_receipt(text: &str) -> AppResult<ParsedReceipt> {
             State::ExpectDiscount(item) => match parse_discount_line(line) {
                 Some(discount) => {
                     items.push(item.finish(discount));
-                    State::Idle(None)
+                    State::Idle(Vec::new())
                 }
                 None => {
                     items.push(item.finish(Decimal::ZERO));
-                    idle_state(line, None)
+                    idle_state(line, Vec::new())
                 }
             },
         };
@@ -295,7 +324,7 @@ pub fn parse_receipt(text: &str) -> AppResult<ParsedReceipt> {
         find_receipt_date(text).ok_or_else(|| AppError::BadRequest("receipt has no date".into()))?;
     let fiscal_id = find_receipt_uid(text)
         .ok_or_else(|| AppError::BadRequest("receipt has no unique id".into()))?;
-    let account = if text.to_lowercase().contains("картой") {
+    let account = if is_paid_by_card(text) {
         Account::PaymentCard
     } else {
         Account::Cash
@@ -318,7 +347,45 @@ pub fn parse_receipt(text: &str) -> AppResult<ParsedReceipt> {
 }
 
 fn is_item_code(line: &str) -> bool {
-    line.bytes().all(|b| b.is_ascii_digit())
+    !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_rule_line(line: &str) -> bool {
+    !line.chars().any(char::is_alphanumeric)
+}
+
+fn is_document_line(line: &str) -> bool {
+    let lower = line.to_lowercase();
+    lower.match_indices(DOCUMENT_LABEL).any(|(start, _)| {
+        let before = lower[..start].chars().next_back();
+        let after = lower[start + DOCUMENT_LABEL.len()..].chars().next();
+        !before.is_some_and(char::is_alphabetic) && !after.is_some_and(char::is_alphabetic)
+    })
+}
+
+fn is_paid_by_card(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    if lower.contains("картой") {
+        return true;
+    }
+    // Euroopt prints a 'Карта "Еплюс"' loyalty block on cash receipts too, so
+    // only match the 'БАНК.КАРТА' label while tolerating OCR punctuation noise
+    lower.lines().any(|line| {
+        let compact: String = line
+            .chars()
+            .filter(|c| !matches!(c, ' ' | '.' | ',' | ';' | ':' | '-'))
+            .collect();
+        compact.contains(CARD_LINE_LABEL)
+    })
+}
+
+fn parse_coded_price_line(line: &str) -> Option<(String, Decimal, Decimal, Decimal)> {
+    let (code, rest) = line.split_once(char::is_whitespace)?;
+    if !is_item_code(code) {
+        return None;
+    }
+    let (unit_price, quantity, line_total) = parse_price_line(rest.trim_start())?;
+    Some((code.to_string(), unit_price, quantity, line_total))
 }
 
 fn parse_price_line(line: &str) -> Option<(Decimal, Decimal, Decimal)> {
@@ -412,15 +479,26 @@ fn find_receipt_date(text: &str) -> Option<NaiveDate> {
     first_plain
 }
 
+fn is_qr_fiscal_id(payload: &str) -> bool {
+    (16..=40).contains(&payload.len()) && payload.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 fn find_receipt_uid(text: &str) -> Option<String> {
-    text.lines().find_map(|line| {
-        let trimmed = line.trim();
-        trimmed
-            .strip_prefix("УИ:")
-            .or_else(|| trimmed.strip_prefix("УИ "))
-            .map(|rest| rest.trim().to_string())
-            .filter(|id| !id.is_empty())
-    })
+    text.lines()
+        .find_map(|line| {
+            let payload = line.trim().strip_prefix(QR_PREFIX)?.trim();
+            is_qr_fiscal_id(payload).then(|| payload.to_string())
+        })
+        .or_else(|| {
+            text.lines().find_map(|line| {
+                let trimmed = line.trim();
+                trimmed
+                    .strip_prefix("УИ:")
+                    .or_else(|| trimmed.strip_prefix("УИ "))
+                    .map(|rest| rest.trim().to_string())
+                    .filter(|id| !id.is_empty())
+            })
+        })
 }
 
 enum AttachOutcome {
@@ -697,6 +775,23 @@ fn starts_with_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.len() >= needle.len() && haystack[..needle.len()].eq_ignore_ascii_case(needle)
 }
 
+pub fn looks_like_image(data: &[u8]) -> bool {
+    data.starts_with(b"\xFF\xD8\xFF")
+        || data.starts_with(b"\x89PNG\r\n\x1A\n")
+        || (data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP".as_slice()))
+        || is_heif(data)
+}
+
+fn is_heif(data: &[u8]) -> bool {
+    if data.get(4..8) != Some(b"ftyp".as_slice()) {
+        return false;
+    }
+    // mif1/msf1 are HEIF files that carry no he* brand
+    data.get(8..12).is_some_and(|brand| {
+        brand.starts_with(b"he") || matches!(brand, b"mif1" | b"msf1")
+    })
+}
+
 pub async fn import_receipt(
     state: &AppState,
     user_id: Uuid,
@@ -715,7 +810,7 @@ pub async fn import_html(
     import_receipt_text(state, user_id, &text).await
 }
 
-async fn import_receipt_text(
+pub(crate) async fn import_receipt_text(
     state: &AppState,
     user_id: Uuid,
     text: &str,
@@ -876,6 +971,9 @@ mod tests {
     use crate::common::services::auth_service;
     use crate::common::services::expense_service;
     use rust_decimal::dec;
+    use std::ffi::OsStr;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
 
     const RECEIPT_TEXT: &str = r#"                           ООО "ЕВРОТОРГ"
   ООО "ЕВРОТОРГ", МАГАЗИН "ЕВРООПТ", Г.МИНСК,
@@ -1085,6 +1183,8 @@ mod tests {
 ТЕРМИНАЛ: TEST0001
 Сумма                              17,37 BYN"#;
 
+    const MULTILINE_RECEIPT_TEXT: &str = include_str!("../../../tests/fixtures/multiline_receipt.txt");
+
     const SOSEDI_MATCH_CSV: &str = "\
 date,account,category,amount,currency,converted amount,currency,description
 09/15/2026,Payment card,Food,-13.76,BYN,-13.76,BYN,Sosedi
@@ -1147,6 +1247,15 @@ date,account,category,amount,currency,converted amount,currency,description
             .fetch_one(&state.pool)
             .await
             .unwrap()
+    }
+
+    fn temp_script(name: &str, body: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("detally_{name}_{}", Uuid::new_v4()));
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        path
     }
 
     #[test]
@@ -1341,6 +1450,148 @@ date,account,category,amount,currency,converted amount,currency,description
             parse_price_line("1.39 * 1.000 1.39"),
             Some((dec!(1.39), dec!(1.000), dec!(1.39)))
         );
+    }
+
+    #[test]
+    fn test_parse_multiline_receipt() {
+        let receipt = parse_receipt(MULTILINE_RECEIPT_TEXT).unwrap();
+        assert_eq!(receipt.items.len(), 2);
+        let codes: Vec<&str> = receipt.items.iter().map(|i| i.code.as_str()).collect();
+        assert_eq!(codes, vec!["4620000000001", "4620000000002"]);
+        assert_eq!(
+            receipt.items[0].name,
+            "Паста зубная мятная, отбеливающая, 75 мл"
+        );
+        assert_eq!(
+            receipt.items[1].name,
+            "Гель для стирки концентрат, аромат лаванды, 1 л"
+        );
+        assert_eq!(receipt.items[0].unit_price, dec!(3.20));
+        assert_eq!(receipt.items[0].quantity, dec!(1.000));
+        assert_eq!(receipt.items[0].discount, dec!(-0.50));
+        assert_eq!(receipt.items[0].total, dec!(2.70));
+        assert_eq!(receipt.items[1].unit_price, dec!(7.20));
+        assert_eq!(receipt.items[1].quantity, dec!(2.000));
+        assert_eq!(receipt.items[1].discount, Decimal::ZERO);
+        assert_eq!(receipt.items[1].total, dec!(14.40));
+        assert_eq!(receipt.total, dec!(17.10));
+        assert_eq!(receipt.date, NaiveDate::from_ymd_opt(2026, 12, 5).unwrap());
+        assert_eq!(receipt.account, Account::PaymentCard);
+        assert_eq!(receipt.fiscal_id, "0000000000000000000000A5");
+    }
+
+    #[test]
+    fn test_parse_multiline_receipt_cash() {
+        let text = MULTILINE_RECEIPT_TEXT.replace("БАНК.КАРТА", "НАЛИЧНЫМИ");
+        let receipt = parse_receipt(&text).unwrap();
+        assert_eq!(receipt.account, Account::Cash);
+    }
+
+    #[test]
+    fn test_parse_receipt_bank_card_dot_variants() {
+        for payment in ["БАНК,КАРТА", "БАНК. КАРТА", "БАНК КАРТА", "БАНК-КАРТА"] {
+            let text = MULTILINE_RECEIPT_TEXT.replace("БАНК.КАРТА", payment);
+            let receipt = parse_receipt(&text).unwrap();
+            assert_eq!(receipt.account, Account::PaymentCard, "{payment}");
+        }
+        let text = MULTILINE_RECEIPT_TEXT.replace("БАНК.КАРТА 17.10", "Карта \"Еплюс\"");
+        let receipt = parse_receipt(&text).unwrap();
+        assert_eq!(receipt.account, Account::Cash);
+    }
+
+    #[test]
+    fn test_parse_receipt_total_label_case_insensitive() {
+        let text = MULTILINE_RECEIPT_TEXT.replace("ИТОГО К ОПЛАТЕ", "иТоГО К ОПЛАТЕ");
+        let receipt = parse_receipt(&text).unwrap();
+        assert_eq!(receipt.total, dec!(17.10));
+    }
+
+    #[test]
+    fn test_parse_receipt_name_starts_after_document_line() {
+        let text = "ООО \"ТЕСТТОРГ\"\nУНП 100000000 РН СККО 100000005\n-\nПЛАТЕЖНЫЙ ДОКУМЕНТ\nN ДОК. 00005\n-\nСироп ДОКТОР МОМ\nот кашля 200мл\n-\n4620000000003 5.00 x1.000 5.00\n-\nИТОГО К ОПЛАТЕ 5.00\n05.12.2026 10:15\nУИ 0000000000000000000000B5\n";
+        let receipt = parse_receipt(text).unwrap();
+        assert_eq!(receipt.items.len(), 1);
+        assert_eq!(receipt.items[0].name, "Сироп ДОКТОР МОМ от кашля 200мл");
+    }
+
+    #[test]
+    fn test_parse_receipt_coded_price_line_without_name_is_dropped() {
+        let text = "N ДОК. 00005\n4620000000001 3.20 x1.000 3.20\nИТОГО К ОПЛАТЕ 3.20\n05.12.2026 10:15\nУИ 0000000000000000000000B5\n";
+        let err = parse_receipt(text).unwrap_err();
+        assert!(err.to_string().contains("no items"));
+    }
+
+    #[test]
+    fn test_parse_coded_price_line() {
+        let expected = Some(("4620000000001".to_string(), dec!(3.20), dec!(1.000), dec!(3.20)));
+        assert_eq!(parse_coded_price_line("4620000000001 3.20 x1.000 3.20"), expected);
+        assert_eq!(parse_coded_price_line("4620000000001 3.20 x 1.000 3.20"), expected);
+        assert_eq!(parse_coded_price_line("5 x2 10"), None);
+        assert_eq!(parse_coded_price_line("1.39 *1.000 1.39"), None);
+        assert_eq!(parse_price_line("5 x2 10"), Some((dec!(5), dec!(2), dec!(10))));
+    }
+
+    #[test]
+    fn test_parse_price_line_accepts_multiplication_sign() {
+        assert_eq!(
+            parse_price_line("7.20 ×2.000 14.40"),
+            Some((dec!(7.20), dec!(2.000), dec!(14.40)))
+        );
+        assert_eq!(
+            parse_price_line("7.20 × 2.000 14.40"),
+            Some((dec!(7.20), dec!(2.000), dec!(14.40)))
+        );
+    }
+
+    #[test]
+    fn test_find_receipt_uid_prefers_qr_payload() {
+        let text = "УИ O00OOOOOOOOOOOOOOOOOOOOOA5\nQR 0000000000000000000000A5\n";
+        assert_eq!(
+            find_receipt_uid(text).as_deref(),
+            Some("0000000000000000000000A5")
+        );
+    }
+
+    #[test]
+    fn test_find_receipt_uid_rejects_qr_payload_that_is_not_an_id() {
+        for payload in [
+            "https://example.invalid/check",
+            "PROMO2026",
+            "0000 0000 0000 0000",
+        ] {
+            let text = format!("УИ 0000000000000000000000A5\nQR {payload}\n");
+            assert_eq!(
+                find_receipt_uid(&text).as_deref(),
+                Some("0000000000000000000000A5"),
+                "{payload}"
+            );
+        }
+        let too_long = format!("QR {}\n", "A".repeat(41));
+        assert_eq!(find_receipt_uid(&too_long), None);
+    }
+
+    #[test]
+    fn test_find_receipt_uid_qr_without_printed_id() {
+        let text = "ЧЕК: 1.1.58\nQR 0000000000000000000000A5\n";
+        assert_eq!(
+            find_receipt_uid(text).as_deref(),
+            Some("0000000000000000000000A5")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_import_receipt_text_misread_uid_dedups_by_qr() {
+        let (state, user_id) = registered_state().await;
+        let text = format!("{MULTILINE_RECEIPT_TEXT}QR 0000000000000000000000A5");
+        let misread = text.replace(
+            "УИ 0000000000000000000000A5",
+            "УИ O00OOOOOOOOOOOOOOOOOOOOOA5",
+        );
+        let first = import_receipt_text(&state, user_id, &text).await.unwrap();
+        let second = import_receipt_text(&state, user_id, &misread).await.unwrap();
+        assert_eq!(first.status, ReceiptStatus::Pending);
+        assert_eq!(second.status, ReceiptStatus::Duplicate);
+        assert_eq!(count_receipts(&state).await, 1);
     }
 
     #[test]
@@ -1875,5 +2126,175 @@ date,account,category,amount,currency,converted amount,currency,description
             .await
             .unwrap_err();
         assert!(matches!(err, AppError::BadRequest(_)));
+    }
+
+    #[test]
+    fn test_looks_like_image() {
+        for image in [
+            &b"\xFF\xD8\xFF\xE0\x00\x10JFIF"[..],
+            &b"\x89PNG\r\n\x1A\n\x00\x00"[..],
+            &b"RIFF\x24\x00\x00\x00WEBPVP8 "[..],
+            &b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00"[..],
+            &b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00"[..],
+        ] {
+            assert!(looks_like_image(image), "{image:?}");
+        }
+        for other in [
+            &b"%PDF-1.7"[..],
+            &b"<!DOCTYPE html>"[..],
+            &b"\xEF\xBB\xBFdate,account,category"[..],
+            &b"GIF89a"[..],
+            &b"RIFF\x24\x00\x00\x00WAVE"[..],
+            &b"RIFF"[..],
+            &b"\x00\x00\x00\x18ftypisom"[..],
+            &b""[..],
+        ] {
+            assert!(!looks_like_image(other), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn test_run_text_extractor_missing_program_is_internal() {
+        let program = "/nonexistent/detally-ocr";
+        let err = run_text_extractor(program, &[], b"image").unwrap_err();
+        let AppError::Internal(msg) = err else {
+            panic!("expected Internal, got {err:?}");
+        };
+        assert!(msg.contains(&format!("cannot spawn {program}")));
+    }
+
+    #[test]
+    fn test_run_text_extractor_failed_exit_is_bad_request() {
+        let script = temp_script(
+            "failing_ocr",
+            "cat > /dev/null\necho 'cannot decode image' >&2\nexit 2",
+        );
+        let err = run_text_extractor(script.to_str().unwrap(), &[], b"image").unwrap_err();
+        std::fs::remove_file(script).unwrap();
+        assert!(
+            matches!(err, AppError::BadRequest(ref msg) if msg.contains("cannot decode image")),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the built detally-ocr engine (macOS)"]
+    async fn live_ocr_photo_fixture_parses_and_imports() {
+        let image = include_bytes!("../../../tests/fixtures/check_photo.png");
+        let text = extract_image_text(image).unwrap();
+        let receipt = parse_receipt(&text).unwrap();
+        assert_eq!(receipt.items.len(), 4);
+        let sum: Decimal = receipt.items.iter().map(|i| i.total).sum();
+        assert_eq!(sum, dec!(11.51));
+        assert_eq!(receipt.date, NaiveDate::from_ymd_opt(2026, 11, 2).unwrap());
+        assert_eq!(receipt.account, Account::PaymentCard);
+        assert_eq!(receipt.fiscal_id, "0000000000000000000000A1");
+
+        let (state, user_id) = registered_state().await;
+        let report = import_receipt_text(&state, user_id, &text).await.unwrap();
+        assert_eq!(report.status, ReceiptStatus::Pending);
+        assert_eq!(report.item_count, 4);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the built detally-ocr engine (macOS)"]
+    async fn live_ocr_photo_fixture_rotated_imports() {
+        let image = include_bytes!("../../../tests/fixtures/check_photo_rotated.jpg");
+        let text = extract_image_text(image).unwrap();
+        let receipt = parse_receipt(&text).unwrap();
+        assert_eq!(receipt.items.len(), 4);
+        assert_eq!(receipt.total, dec!(11.51));
+        assert_eq!(receipt.fiscal_id, "0000000000000000000000A1");
+
+        let (state, user_id) = registered_state().await;
+        let report = import_receipt_text(&state, user_id, &text).await.unwrap();
+        assert_eq!(report.status, ReceiptStatus::Pending);
+        assert_eq!(report.item_count, 4);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the built detally-ocr engine (macOS)"]
+    async fn live_ocr_multiline_photo_parses_and_imports() {
+        let image = include_bytes!("../../../tests/fixtures/multiline_photo.png");
+        let text = extract_image_text(image).unwrap();
+        assert_eq!(text.lines().last(), Some("QR 0000000000000000000000A5"));
+        let receipt = parse_receipt(&text).unwrap();
+        assert_eq!(receipt.items.len(), 2);
+        assert_eq!(receipt.items[0].code, "4620000000001");
+        assert!(receipt.items[0]
+            .name
+            .starts_with("Паста зубная мятная, отбеливающая,"));
+        assert!(receipt.items[0].name.ends_with("75 мл"));
+        assert_eq!(receipt.items[0].total, dec!(2.70));
+        assert_eq!(receipt.items[1].quantity, dec!(2.000));
+        let sum: Decimal = receipt.items.iter().map(|i| i.total).sum();
+        assert_eq!(sum, dec!(17.10));
+        assert_eq!(receipt.date, NaiveDate::from_ymd_opt(2026, 12, 5).unwrap());
+        assert_eq!(receipt.account, Account::PaymentCard);
+        assert_eq!(receipt.fiscal_id, "0000000000000000000000A5");
+
+        let (state, user_id) = registered_state().await;
+        let report = import_receipt_text(&state, user_id, &text).await.unwrap();
+        assert_eq!(report.status, ReceiptStatus::Pending);
+        assert_eq!(report.item_count, 2);
+    }
+
+    #[test]
+    #[ignore = "needs the built detally-ocr engine (macOS)"]
+    fn live_ocr_blank_image_is_bad_request() {
+        let blank = include_bytes!("../../../tests/fixtures/blank.png");
+        let err = extract_image_text(blank).unwrap_err();
+        assert!(
+            matches!(err, AppError::BadRequest(ref msg) if msg.contains("no text recognized")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the built detally-ocr engine (macOS)"]
+    fn live_ocr_corrupt_image_is_bad_request() {
+        let err = extract_image_text(b"\xFF\xD8\xFF\xE0 not a jpeg").unwrap_err();
+        assert!(
+            matches!(err, AppError::BadRequest(ref msg) if msg.contains("cannot decode image")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the built detally-ocr engine (macOS) and the gitignored real photos"]
+    fn live_ocr_real_photos_parse() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut photos: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file() && path.file_name().is_some_and(is_real_photo_name))
+            .collect();
+        photos.sort();
+        let mut failures = Vec::new();
+        for path in photos {
+            let bytes = std::fs::read(&path).unwrap();
+            if !looks_like_image(&bytes) {
+                continue;
+            }
+            let name = path.file_name().unwrap().to_string_lossy();
+            match extract_image_text(&bytes).and_then(|text| parse_receipt(&text)) {
+                Ok(receipt) => println!(
+                    "{name}: {} items, total {}, date {}, id {}",
+                    receipt.items.len(),
+                    receipt.total,
+                    receipt.date,
+                    receipt.fiscal_id
+                ),
+                Err(e) => failures.push(format!("{name}: {e}")),
+            }
+        }
+        assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+    }
+
+    fn is_real_photo_name(name: &OsStr) -> bool {
+        name.to_str()
+            .and_then(|name| name.strip_prefix("check"))
+            .and_then(|rest| rest.split('.').next())
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
     }
 }
