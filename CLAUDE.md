@@ -72,6 +72,8 @@ Always run `cargo clippy` and `cargo test` before reporting work as done.
 - Monefy CSV: duplicate "currency" headers break serde — parse `StringRecord` by index (0=date, 1=account, 2=category, 3=amount, 4=currency, 5=converted, 6=currency dup, 7=description) with `.flexible(true)` (empty trailing rows)
 - `Account` is `snake_case` in JSON ("Payment_card") but the DB stores the display form ("Payment card")
 - sqlx 0.8 lacks rust_decimal for SQLite: amounts are TEXT (`Decimal::to_string()` on write, parse on read). Never `SUM(amount)` in SQL (TEXT→REAL float drift) — aggregate Decimals in Rust (`analytics_service`). `dec!()` needs the `macros` feature
+- Formatting a `Decimal` with a precision (`{:.2}`) truncates instead of rounding (`1.016` prints `1.01`): `round_dp` first (`views::money`); summed quantities print through `normalize()` (`1.000 + 1.000` → `2`), unit prices at their stored precision
+- Two receipt orders on purpose: `list_pending_receipts` stays `ORDER BY rowid` (the web JSON order and a test pin it), `list_receipts` is `ORDER BY date, rowid` — `analytics_service::journal` groups consecutive equal dates, so a re-sorted `list_receipts` splits a day in two
 - Sort by `rowid` (insertion order), never by `id` — UUIDs would randomize it. Dates are ISO TEXT; bind `NaiveDate` directly
 - `sqlite::memory:` is private per connection: pools need `max_connections(1)` and no `idle_timeout`/`max_lifetime`; `foreign_keys` is per-connection. Always build pools through `db::connect` — never a one-off PRAGMA
 - NBRB has a rate for every calendar date (no walk-back fallback); `Decimal / 0` panics — conversion guards `rate > 0`; a corrupt cached rate refetches and overwrites (`INSERT OR REPLACE`)

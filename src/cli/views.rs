@@ -22,6 +22,9 @@ pub fn render_help() -> String {
         ("stats category [from <date>] [to <date>]", "spending by category"),
         ("stats account [from <date>] [to <date>]", "income/expense by account"),
         ("stats timeline [day|week|month|year] [from <date>] [to <date>]", "spending over time"),
+        ("items", "receipt items by day and receipt (BYN, pending receipts included)"),
+        ("items top [N]", "top products by amount spent (default 10)"),
+        ("items find <text>", "receipt lines whose name contains the text; the text is the rest of the line"),
         ("receipts", "show pending receipts (waiting for a matching CSV import)"),
         ("unconverted", "show expenses still missing a USD amount"),
         ("help", "show this help"),
@@ -38,8 +41,8 @@ pub fn render_help() -> String {
             desc
         ));
     }
-    lines.push("Dates are YYYY-MM-DD.".into());
-    lines.push("Amounts are in USD; add 'native' for original currencies.".into());
+    lines.push("Dates are YYYY-MM-DD, or a period for 'stats' and 'items': day, week, month, year, optionally 'last'.".into());
+    lines.push("Amounts are in USD; add 'native' for original currencies. Item amounts are always BYN.".into());
     lines.join("\n")
 }
 
@@ -439,7 +442,8 @@ mod tests {
     fn test_render_help_matches_legacy_layout() {
         let _guard = super::super::style::lock_style();
         let out = render_help();
-        let expected = "\
+        let expected = format!(
+            "\
 Commands:
   upload <path|url>                                               import a Monefy CSV, Euroopt PDF/HTML receipt, receipt photo, or receipt URL
   stats [from <date>] [to <date>]                                 overview: summary + category breakdown
@@ -447,12 +451,19 @@ Commands:
   stats category [from <date>] [to <date>]                        spending by category
   stats account [from <date>] [to <date>]                         income/expense by account
   stats timeline [day|week|month|year] [from <date>] [to <date>]  spending over time
+  items{}  receipt items by day and receipt (BYN, pending receipts included)
+  items top [N]{}  top products by amount spent (default 10)
+  items find <text>{}  receipt lines whose name contains the text; the text is the rest of the line
   receipts                                                        show pending receipts (waiting for a matching CSV import)
   unconverted                                                     show expenses still missing a USD amount
   help                                                            show this help
   exit                                                            quit
-Dates are YYYY-MM-DD.
-Amounts are in USD; add 'native' for original currencies.";
+Dates are YYYY-MM-DD, or a period for 'stats' and 'items': day, week, month, year, optionally 'last'.
+Amounts are in USD; add 'native' for original currencies. Item amounts are always BYN.",
+            " ".repeat(57),
+            " ".repeat(49),
+            " ".repeat(45)
+        );
         assert_eq!(out, expected);
     }
 

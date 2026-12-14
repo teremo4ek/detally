@@ -244,14 +244,27 @@ On start, pick `Login` or `Register` — registration is CLI-only.
 | `stats summary / category / account`   | Single view                                                               |
 | `stats timeline [day\|week\|month\|year]` | Spending over time (defaults to month)                                    |
 | `native`                               | Stats modifier: original-currency sums; mixed currencies fall back to USD |
+| `items`                                | Receipt items by day and receipt (BYN)                                    |
+| `items top [N]`                        | Top products by amount spent (default 10)                                 |
+| `items find <text>`                    | Receipt lines whose name contains the text; the text is the rest of the line |
 | `receipts`                             | Show pending receipts (waiting for a matching CSV import)                 |
 | `unconverted`                          | Show expenses still missing a USD amount                                  |
-| `from <date>` / `to <date>`            | Optional date filters (YYYY-MM-DD)                                        |
+| `day\|week\|month\|year [last]`        | Optional period for `stats` and `items` instead of dates: current or previous day, week (Mon–Sun), month or year |
+| `from <date>` / `to <date>`            | Optional date filters for `stats` and `items` (YYYY-MM-DD)                |
 | `help` / `exit` / `quit`               | Usage / quit                                                              |
 
 Data persists in the SQLite database across runs: the CLI loads `.env` and requires `DATABASE_URL` exactly like the server; no HTTP listener is started.
 
 Stats amounts are in USD by default; expenses still missing a USD amount are left out of the sums and counted in a caption.
+
+`items` amounts are always in BYN. Both attached and pending receipts (not yet matched to a CSV row) are listed; pending ones are marked `pending`. A period or a single `YYYY-MM-DD` date cannot be combined with `from`/`to`, and `find` takes the rest of the line:
+
+```text
+items                                   every receipt item, grouped by day and receipt
+items week / items last month           the same for a period
+items top 5 find молоко                 ranking of the products whose name contains the text
+items from 2026-12-01 to 2026-12-31     the same for an explicit date range
+```
 
 ## Project Structure
 

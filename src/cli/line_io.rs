@@ -55,6 +55,7 @@ impl LineIo for PlainLineIo<'_> {
 const COMMANDS: &[&str] = &[
     "upload",
     "stats",
+    "items",
     "receipts",
     "unconverted",
     "help",
@@ -70,9 +71,13 @@ const STATS_WORDS: &[&str] = &[
     "week",
     "month",
     "year",
+    "last",
     "native",
     "from",
     "to",
+];
+const ITEMS_WORDS: &[&str] = &[
+    "day", "week", "month", "year", "last", "top", "find", "from", "to",
 ];
 
 pub(crate) fn complete_line(line: &str, pos: usize, files: &FilenameCompleter) -> (usize, Vec<Pair>) {
@@ -83,6 +88,7 @@ pub(crate) fn complete_line(line: &str, pos: usize, files: &FilenameCompleter) -
     let candidates: &[&str] = match verb {
         None => COMMANDS,
         Some("stats") => STATS_WORDS,
+        Some("items") => ITEMS_WORDS,
         Some("upload") => {
             return files.complete_path(line, pos).unwrap_or_default();
         }
@@ -239,6 +245,28 @@ mod tests {
         let files = FilenameCompleter::new();
         let (_, pairs) = complete_line("stats ", 6, &files);
         assert_eq!(pairs_text(&pairs), STATS_WORDS.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn test_complete_items_words() {
+        let files = FilenameCompleter::new();
+        let (start, pairs) = complete_line("items ", 6, &files);
+        assert_eq!(start, 6);
+        assert_eq!(pairs_text(&pairs), ITEMS_WORDS.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let (_, pairs) = complete_line("items to", 8, &files);
+        assert_eq!(pairs_text(&pairs), vec!["top", "to"]);
+        let (_, pairs) = complete_line("items fin", 9, &files);
+        assert_eq!(pairs_text(&pairs), vec!["find"]);
+        let (_, pairs) = complete_line("items da", 8, &files);
+        assert_eq!(pairs_text(&pairs), vec!["day"]);
+    }
+
+    #[test]
+    fn test_complete_stats_last() {
+        let files = FilenameCompleter::new();
+        let (start, pairs) = complete_line("stats la", 8, &files);
+        assert_eq!(start, 6);
+        assert_eq!(pairs_text(&pairs), vec!["last"]);
     }
 
     #[test]
