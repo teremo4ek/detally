@@ -18,7 +18,7 @@ const QR_PREFIX: &str = "QR ";
 const DOCUMENT_LABEL: &str = "док";
 const TOTAL_LABEL: &str = "итого к оплате";
 const CARD_LINE_LABEL: &str = "банккарта";
-const CURRENCY: &str = "BYN";
+pub(crate) const CURRENCY: &str = "BYN";
 // baked at build time: the OCR engine lives in the project folder and is never looked up on PATH
 const OCR_PROGRAM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tools/detally-ocr/detally-ocr");
 
@@ -929,24 +929,48 @@ pub async fn get_expense_receipt(
     }
 }
 
-pub async fn list_pending_receipts(state: &AppState, user_id: Uuid) -> AppResult<Vec<Receipt>> {
-    let rows: Vec<ReceiptRow> = sqlx::query_as(&format!(
-        "SELECT {RECEIPT_COLUMNS} FROM receipts WHERE user_id = ? AND expense_id IS NULL ORDER BY rowid"
-    ))
-    .bind(user_id.to_string())
-    .fetch_all(&state.pool)
-    .await?;
+pub async fn list_receipts(
+    state: &AppState,
+    user_id: Uuid,
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+) -> AppResult<Vec<Receipt>> {
+    list_receipts_matching(state, user_id, from, to, false).await
+}
 
-    let item_rows: Vec<ReceiptItemRow> = sqlx::query_as(
+pub async fn list_pending_receipts(state: &AppState, user_id: Uuid) -> AppResult<Vec<Receipt>> {
+    list_receipts_matching(state, user_id, None, None, true).await
+}
+
+async fn list_receipts_matching(
+    state: &AppState,
+    user_id: Uuid,
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+    pending_only: bool,
+) -> AppResult<Vec<Receipt>> {
+    let mut qb = sqlx::QueryBuilder::new(format!(
+        "SELECT {RECEIPT_COLUMNS} FROM receipts r WHERE r.user_id = "
+    ));
+    qb.push_bind(user_id.to_string());
+    push_receipt_filters(&mut qb, from, to, pending_only);
+    qb.push(if pending_only {
+        " ORDER BY r.rowid"
+    } else {
+        " ORDER BY r.date, r.rowid"
+    });
+    let rows: Vec<ReceiptRow> = qb.build_query_as().fetch_all(&state.pool).await?;
+
+    let mut qb = sqlx::QueryBuilder::new(
         "SELECT i.receipt_id, i.position, i.code, i.name, i.unit_price, i.quantity, i.discount, i.total
          FROM receipt_items i
          JOIN receipts r ON r.id = i.receipt_id
-         WHERE r.user_id = ? AND r.expense_id IS NULL
-         ORDER BY i.position",
-    )
-    .bind(user_id.to_string())
-    .fetch_all(&state.pool)
-    .await?;
+         WHERE r.user_id = ",
+    );
+    qb.push_bind(user_id.to_string());
+    push_receipt_filters(&mut qb, from, to, pending_only);
+    qb.push(" ORDER BY i.position");
+    let item_rows: Vec<ReceiptItemRow> = qb.build_query_as().fetch_all(&state.pool).await?;
 
     let mut items: HashMap<Uuid, Vec<ReceiptItem>> = HashMap::new();
     for row in item_rows {
@@ -961,6 +985,23 @@ pub async fn list_pending_receipts(state: &AppState, user_id: Uuid) -> AppResult
             Ok(receipt)
         })
         .collect()
+}
+
+fn push_receipt_filters<'a>(
+    qb: &mut sqlx::QueryBuilder<'a, sqlx::Sqlite>,
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+    pending_only: bool,
+) {
+    if let Some(from) = from {
+        qb.push(" AND r.date >= ").push_bind(from);
+    }
+    if let Some(to) = to {
+        qb.push(" AND r.date <= ").push_bind(to);
+    }
+    if pending_only {
+        qb.push(" AND r.expense_id IS NULL");
+    }
 }
 
 #[cfg(test)]
@@ -1937,6 +1978,101 @@ date,account,category,amount,currency,converted amount,currency,description
         assert_eq!(sum, dec!(11.51));
         let sum: Decimal = pending[1].items.iter().map(|i| i.total).sum();
         assert_eq!(sum, dec!(14.73));
+    }
+
+    const CHECK3_HTML: &str = include_str!("../../../tests/fixtures/check3.html");
+    const CHECK4_HTML: &str = include_str!("../../../tests/fixtures/check4.html");
+
+    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    }
+
+    async fn import_html_receipts(state: &AppState, user_id: Uuid) -> Uuid {
+        expense_service::import_csv(state, user_id, SOSEDI_MATCH_CSV)
+            .await
+            .unwrap();
+        let expense = expense_service::get_user_expenses(state, user_id, None, None, None)
+            .await
+            .unwrap()
+            .remove(0);
+        import_html(state, user_id, CHECK3_HTML).await.unwrap();
+        import_html(state, user_id, CHECK4_HTML).await.unwrap();
+        expense.id
+    }
+
+    #[tokio::test]
+    async fn test_list_receipts_includes_pending_and_attached_in_date_order() {
+        let (state, user_id) = registered_state().await;
+        let expense_id = import_html_receipts(&state, user_id).await;
+
+        let receipts = list_receipts(&state, user_id, None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            receipts.iter().map(|r| r.date).collect::<Vec<_>>(),
+            [date(2026, 8, 28), date(2026, 9, 15)]
+        );
+        assert_eq!(receipts[0].expense_id, None);
+        assert_eq!(receipts[0].total, dec!(17.37));
+        assert_eq!(receipts[0].items.len(), 3);
+        assert_eq!(receipts[1].expense_id, Some(expense_id));
+        assert_eq!(receipts[1].items.len(), 6);
+        assert_eq!(receipts[1].items[5].position, 5);
+    }
+
+    #[tokio::test]
+    async fn test_list_receipts_date_filters() {
+        let (state, user_id) = registered_state().await;
+        import_html_receipts(&state, user_id).await;
+
+        let receipts = list_receipts(&state, user_id, Some(date(2026, 9, 1)), None)
+            .await
+            .unwrap();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].date, date(2026, 9, 15));
+        assert_eq!(receipts[0].items.len(), 6);
+
+        let receipts = list_receipts(&state, user_id, None, Some(date(2026, 8, 31)))
+            .await
+            .unwrap();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].date, date(2026, 8, 28));
+        assert_eq!(receipts[0].items.len(), 3);
+
+        let receipts = list_receipts(
+            &state,
+            user_id,
+            Some(date(2026, 9, 15)),
+            Some(date(2026, 9, 15)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipts.len(), 1);
+
+        let receipts = list_receipts(&state, user_id, Some(date(2026, 10, 1)), None)
+            .await
+            .unwrap();
+        assert!(receipts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_list_receipts_scopes_to_user() {
+        let (state, user_id) = registered_state().await;
+        import_html_receipts(&state, user_id).await;
+        let (_token, other) = auth_service::register(
+            &state,
+            "other@example.com".into(),
+            "password123".into(),
+            &state.jwt_secret,
+            state.jwt_expires_in,
+        )
+        .await
+        .unwrap();
+
+        let receipts = list_receipts(&state, other.id, None, None)
+            .await
+            .unwrap();
+        assert!(receipts.is_empty());
     }
 
     #[tokio::test]
