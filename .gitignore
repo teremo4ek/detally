@@ -7,5 +7,5 @@ node_modules/
 # built by swiftc from tools/detally-ocr/main.swift
 tools/detally-ocr/detally-ocr
 # real receipts with personal data: local OCR checks only
-tests/fixtures/check5.HEIC
+*.HEIC
 tests/fixtures/check6.jpg
