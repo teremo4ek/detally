@@ -1,7 +1,8 @@
-use chrono::{Datelike, Duration, NaiveDate};
+use chrono::{Datelike, Duration, Months, NaiveDate};
 use rust_decimal::{Decimal, dec};
 use std::collections::HashMap;
 
+use crate::common::error::{AppError, AppResult};
 use crate::common::models::{Expense, TransactionKind};
 use crate::common::models::dto::{
     AccountBreakdown, CategoryBreakdown, SummaryResponse, TimelinePoint,
@@ -31,6 +32,43 @@ impl GroupBy {
             _ => None,
         }
     }
+}
+
+pub fn period_bounds(
+    unit: GroupBy,
+    last: bool,
+    today: NaiveDate,
+) -> AppResult<(NaiveDate, NaiveDate)> {
+    let out_of_range = || AppError::Internal("period out of range".into());
+    match unit {
+        GroupBy::Day => {
+            let start = if last { shift_days(today, -1)? } else { today };
+            Ok((start, start))
+        }
+        GroupBy::Week => {
+            let monday = monday_of(today);
+            let monday = if last { shift_days(monday, -7)? } else { monday };
+            Ok((monday, shift_days(monday, 6)?))
+        }
+        GroupBy::Month | GroupBy::Year => {
+            let months = Months::new(if unit == GroupBy::Year { 12 } else { 1 });
+            let month = if unit == GroupBy::Year { 1 } else { today.month() };
+            let first = NaiveDate::from_ymd_opt(today.year(), month, 1).ok_or_else(out_of_range)?;
+            let first = if last {
+                first.checked_sub_months(months)
+            } else {
+                Some(first)
+            }
+            .ok_or_else(out_of_range)?;
+            let next = first.checked_add_months(months).ok_or_else(out_of_range)?;
+            Ok((first, shift_days(next, -1)?))
+        }
+    }
+}
+
+fn shift_days(date: NaiveDate, days: i64) -> AppResult<NaiveDate> {
+    date.checked_add_signed(Duration::days(days))
+        .ok_or_else(|| AppError::Internal("period out of range".into()))
 }
 
 fn amount_of(e: &Expense, kind: AmountKind) -> Option<Decimal> {
@@ -153,8 +191,12 @@ pub fn timeline(expenses: &[Expense], group_by: GroupBy, kind: AmountKind) -> Ve
 }
 
 fn week_key(date: NaiveDate) -> String {
-    let monday = date - Duration::days(date.weekday().num_days_from_monday() as i64);
+    let monday = monday_of(date);
     format!("{} - {}", monday, monday + Duration::days(6))
+}
+
+fn monday_of(date: NaiveDate) -> NaiveDate {
+    date - Duration::days(date.weekday().num_days_from_monday() as i64)
 }
 
 #[cfg(test)]
@@ -389,5 +431,105 @@ mod tests {
         let months = timeline(&expenses, GroupBy::Month, AmountKind::Native);
         assert_eq!(months[0].period, "0999-04");
         assert_eq!(months[1].period, "1000-04");
+    }
+
+    fn date(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    #[test]
+    fn test_period_bounds_current() {
+        let today = date("2026-12-14");
+        assert_eq!(
+            period_bounds(GroupBy::Day, false, today).unwrap(),
+            (date("2026-12-14"), date("2026-12-14"))
+        );
+        assert_eq!(
+            period_bounds(GroupBy::Week, false, today).unwrap(),
+            (date("2026-12-14"), date("2026-12-20"))
+        );
+        assert_eq!(
+            period_bounds(GroupBy::Month, false, today).unwrap(),
+            (date("2026-12-01"), date("2026-12-31"))
+        );
+        assert_eq!(
+            period_bounds(GroupBy::Year, false, today).unwrap(),
+            (date("2026-01-01"), date("2026-12-31"))
+        );
+    }
+
+    #[test]
+    fn test_period_bounds_last() {
+        let today = date("2026-12-14");
+        assert_eq!(
+            period_bounds(GroupBy::Day, true, today).unwrap(),
+            (date("2026-12-13"), date("2026-12-13"))
+        );
+        assert_eq!(
+            period_bounds(GroupBy::Week, true, today).unwrap(),
+            (date("2026-12-07"), date("2026-12-13"))
+        );
+        assert_eq!(
+            period_bounds(GroupBy::Month, true, today).unwrap(),
+            (date("2026-11-01"), date("2026-11-30"))
+        );
+        assert_eq!(
+            period_bounds(GroupBy::Year, true, today).unwrap(),
+            (date("2025-01-01"), date("2025-12-31"))
+        );
+    }
+
+    #[test]
+    fn test_period_bounds_week_on_sunday() {
+        let today = date("2026-12-13");
+        assert_eq!(
+            period_bounds(GroupBy::Week, false, today).unwrap(),
+            (date("2026-12-07"), date("2026-12-13"))
+        );
+        assert_eq!(
+            period_bounds(GroupBy::Week, true, today).unwrap(),
+            (date("2026-11-30"), date("2026-12-06"))
+        );
+    }
+
+    #[test]
+    fn test_period_bounds_year_boundary() {
+        let today = date("2026-01-01");
+        assert_eq!(
+            period_bounds(GroupBy::Day, true, today).unwrap(),
+            (date("2025-12-31"), date("2025-12-31"))
+        );
+        assert_eq!(
+            period_bounds(GroupBy::Week, false, today).unwrap(),
+            (date("2025-12-29"), date("2026-01-04"))
+        );
+        assert_eq!(
+            period_bounds(GroupBy::Week, true, today).unwrap(),
+            (date("2025-12-22"), date("2025-12-28"))
+        );
+        assert_eq!(
+            period_bounds(GroupBy::Month, true, today).unwrap(),
+            (date("2025-12-01"), date("2025-12-31"))
+        );
+        assert_eq!(
+            period_bounds(GroupBy::Year, true, today).unwrap(),
+            (date("2025-01-01"), date("2025-12-31"))
+        );
+    }
+
+    #[test]
+    fn test_period_bounds_february() {
+        assert_eq!(
+            period_bounds(GroupBy::Month, false, date("2024-02-29")).unwrap(),
+            (date("2024-02-01"), date("2024-02-29"))
+        );
+        assert_eq!(
+            period_bounds(GroupBy::Month, true, date("2024-03-31")).unwrap(),
+            (date("2024-02-01"), date("2024-02-29"))
+        );
+        assert_eq!(
+            period_bounds(GroupBy::Month, false, date("2026-02-10")).unwrap(),
+            (date("2026-02-01"), date("2026-02-28"))
+        );
     }
 }
