@@ -261,21 +261,17 @@ pub fn parse_receipt(text: &str) -> AppResult<ParsedReceipt> {
     let mut total = None;
 
     let mut state = State::Idle(Vec::new());
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || is_rule_line(line) {
-            continue;
-        }
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !is_rule_line(line))
+        .collect();
+    for (index, &line) in lines.iter().enumerate() {
         if line.to_lowercase().contains(TOTAL_LABEL) {
             if let State::ExpectDiscount(item) = state {
                 items.push(item.finish(Decimal::ZERO));
             }
-            let token = line.split_whitespace().next_back().unwrap_or_default();
-            total = Some(
-                token
-                    .parse()
-                    .map_err(|e| AppError::BadRequest(format!("cannot parse total '{token}': {e}")))?,
-            );
+            total = Some(parse_total(line, &lines[index + 1..])?);
             break;
         }
         state = match state {
@@ -423,6 +419,31 @@ fn parse_discount_line(line: &str) -> Option<Decimal> {
         }
         _ => None,
     }
+}
+
+fn parse_total(line: &str, following: &[&str]) -> AppResult<Decimal> {
+    let token = line.split_whitespace().next_back().unwrap_or_default();
+    // only a lone label falls back: a misread amount on the label line stays an error
+    let lone_label = !line
+        .to_lowercase()
+        .replace(TOTAL_LABEL, "")
+        .chars()
+        .any(char::is_alphanumeric);
+    token.parse().or_else(|e| {
+        lone_label
+            .then(|| total_after_label(following))
+            .flatten()
+            .ok_or_else(|| AppError::BadRequest(format!("cannot parse total '{token}': {e}")))
+    })
+}
+
+// OCR may put the amount on the line after a lone label, and a discounted receipt
+// prints its negative 'ИТОГО СКИДКА' summary before the payment line
+fn total_after_label(lines: &[&str]) -> Option<Decimal> {
+    lines
+        .iter()
+        .filter_map(|line| line.split_whitespace().next_back()?.parse().ok())
+        .find(|amount| *amount >= Decimal::ZERO)
 }
 
 fn parse_date_token(token: &str) -> Option<NaiveDate> {
@@ -1545,6 +1566,65 @@ date,account,category,amount,currency,converted amount,currency,description
         let text = MULTILINE_RECEIPT_TEXT.replace("ИТОГО К ОПЛАТЕ", "иТоГО К ОПЛАТЕ");
         let receipt = parse_receipt(&text).unwrap();
         assert_eq!(receipt.total, dec!(17.10));
+    }
+
+    #[test]
+    fn test_parse_receipt_total_amount_on_next_line() {
+        // without a discount the payment line follows the lone label
+        let text = MULTILINE_RECEIPT_TEXT
+            .replace("Скидка -0.50\n", "")
+            .replace("ИТОГО СКИДКА -0.50\n", "")
+            .replace("17.10", "17.60")
+            .replace(
+                "ИТОГО К ОПЛАТЕ 17.60",
+                "ИТОГО К ОПЛАТЕ\nБАНК.КАРТА 17.60\n17.60",
+            );
+        let receipt = parse_receipt(&text).unwrap();
+        assert_eq!(receipt.total, dec!(17.60));
+        assert_eq!(receipt.items.len(), 2);
+
+        // with a discount the negative summary sits between the label and the payment line
+        let text = MULTILINE_RECEIPT_TEXT.replace("ИТОГО К ОПЛАТЕ 17.10", "ИТОГО К ОПЛАТЕ");
+        let receipt = parse_receipt(&text).unwrap();
+        assert_eq!(receipt.total, dec!(17.10));
+        assert_eq!(receipt.items.len(), 2);
+    }
+
+    #[test]
+    fn test_parse_receipt_split_total_skips_mispaired_discount_amount() {
+        // the payable amount glued to the next label, the discount to the payment label
+        let text = MULTILINE_RECEIPT_TEXT.replace(
+            "ИТОГО К ОПЛАТЕ 17.10\nИТОГО СКИДКА -0.50\nБАНК.КАРТА 17.10",
+            "ИТОГО К ОПЛАТЕ\nИТОГО СКИДКА 17.10\nБАНК.КАРТА -0.50\n17.10",
+        );
+        let receipt = parse_receipt(&text).unwrap();
+        assert_eq!(receipt.total, dec!(17.10));
+        assert_eq!(receipt.items.len(), 2);
+    }
+
+    #[test]
+    fn test_parse_receipt_lone_total_label_without_amount_is_error() {
+        let without_amounts = MULTILINE_RECEIPT_TEXT
+            .replace("ИТОГО СКИДКА -0.50\n", "")
+            .replace("БАНК.КАРТА 17.10", "БАНК.КАРТА");
+        let err = parse_receipt(&without_amounts.replace("ИТОГО К ОПЛАТЕ 17.10", "ИТОГО К ОПЛАТЕ"))
+            .unwrap_err();
+        assert!(err.to_string().contains("cannot parse total"), "{err}");
+
+        // a misread amount on the label line is not replaced by a later one
+        let misread = MULTILINE_RECEIPT_TEXT.replace("ИТОГО К ОПЛАТЕ 17.10", "ИТОГО К ОПЛАТЕ 17.1О");
+        let err = parse_receipt(&misread).unwrap_err();
+        assert!(err.to_string().contains("cannot parse total"), "{err}");
+    }
+
+    #[test]
+    fn test_parse_receipt_split_total_mismatch_is_error() {
+        let text = MULTILINE_RECEIPT_TEXT.replace(
+            "ИТОГО К ОПЛАТЕ 17.10\nИТОГО СКИДКА -0.50\nБАНК.КАРТА 17.10",
+            "ИТОГО К ОПЛАТЕ\n17.20",
+        );
+        let err = parse_receipt(&text).unwrap_err();
+        assert!(err.to_string().contains("total mismatch"), "{err}");
     }
 
     #[test]
