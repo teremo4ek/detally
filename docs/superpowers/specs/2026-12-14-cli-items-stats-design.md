@@ -59,7 +59,7 @@ A bare `YYYY-MM-DD` is one day. "Today" is the local date. Weeks start on Monday
 
 ## Modes and output
 
-Amounts are always BYN. `{range}` is the resolved period: `2026-12-14 - 2026-12-20`, a single date when both ends are equal, `from 2026-12-01`, `until 2026-12-14`, or `for all dates`.
+Amounts are always BYN, and every price is printed with the code as in `stats`. `{range}` is the resolved period: `2026-12-14 - 2026-12-20`, a single date when both ends are equal, `from 2026-12-01`, `until 2026-12-14`, or `for all dates`.
 
 **Journal** (`items [PERIOD]`): every receipt, attached and pending, by day then receipt.
 
@@ -68,10 +68,10 @@ Receipts 2026-12-14
 
 2026-12-14  2 receipts  5.62 BYN
       4.23 BYN  Payment card  Euroopt  Food
-        1.16 x 1.072      1.24  Яблоко РБ 1кг
-        2.99 x 1          2.99  Риет-салат "САМОЕ ВРЕМЯ"(ветч/сыр)140г
+        1.16 BYN x 1.072      1.24 BYN  Яблоко РБ 1кг
+        2.99 BYN x 1          2.99 BYN  Риет-салат "САМОЕ ВРЕМЯ"(ветч/сыр)140г
       1.39 BYN  Cash          pending
-        1.39 x 1          1.39  ХЛЕБЦЫ ПОЛОЦКИЕ РЖАН.ЭКСТРУЗИОННЫЕ.80Г
+        1.39 BYN x 1          1.39 BYN  ХЛЕБЦЫ ПОЛОЦКИЕ РЖАН.ЭКСТРУЗИОННЫЕ.80Г
 
 2 receipts, 3 items, 5.62 BYN (1 pending, 1.39 BYN)
 ```
@@ -81,8 +81,8 @@ Receipts 2026-12-14
 ```text
 Top products matching "молоко" 2026-12-01 - 2026-12-31
 
-  Qty  Bought    Amount  Share  Product
-    4       2     11.96   14.2%  МОЛОКО ПИТ.УЛЬТРАПАСТ.ЯСЬ БЕЛОУС 3.2% 1Л
+  Qty  Bought    Amount BYN  Share   Product
+    4       2     11.96 BYN   14.2%  МОЛОКО ПИТ.УЛЬТРАПАСТ.ЯСЬ БЕЛОУС 3.2% 1Л
 
 Top 10 of 87 products, 38.20 of 84.10 BYN
 ```
@@ -94,8 +94,8 @@ When every product is shown the last line is `8 products, 31.13 BYN`.
 ```text
 Items matching "молоко" 2026-12-01 - 2026-12-31
 
-2026-12-03      2.98 x 1          2.98  МОЛОКО ПИТ.УЛЬТРАПАСТ.ЯСЬ БЕЛОУС 3.2% 1Л
-2026-12-05      0.82 x 1          0.82  МОЛОКО ДЕТ.ДЕПИ 3.2% 250МЛ
+2026-12-03      2.98 BYN x 1          2.98 BYN  МОЛОКО ПИТ.УЛЬТРАПАСТ.ЯСЬ БЕЛОУС 3.2% 1Л
+2026-12-05      0.82 BYN x 1          0.82 BYN  МОЛОКО ДЕТ.ДЕПИ 3.2% 250МЛ
 
 2 lines, 3.80 BYN
 ```

@@ -218,7 +218,7 @@ pub fn render_item_journal(
     for day in &journal.days {
         lines.push(String::new());
         lines.push(style::bold(&format!(
-            "{}  {}  {} BYN",
+            "{}  {}  {} {CURRENCY}",
             day.date,
             count(day.receipts.len(), "receipt"),
             money(day.total)
@@ -227,7 +227,7 @@ pub fn render_item_journal(
             lines.push(receipt_line(receipt, expenses));
             for item in &receipt.items {
                 lines.push(format!(
-                    "    {:>8} x {:<6} {:>8}  {}",
+                    "    {:>8} {CURRENCY} x {:<6} {:>8} {CURRENCY}  {}",
                     item.unit_price,
                     item.quantity.normalize(),
                     money(item.total),
@@ -238,14 +238,14 @@ pub fn render_item_journal(
     }
 
     let mut totals = format!(
-        "{}, {}, {} BYN",
+        "{}, {}, {} {CURRENCY}",
         count(journal.receipts, "receipt"),
         count(journal.items, "item"),
         money(journal.total)
     );
     if journal.pending > 0 {
         totals.push_str(&format!(
-            " ({} pending, {} BYN)",
+            " ({} pending, {} {CURRENCY})",
             journal.pending,
             money(journal.pending_total)
         ));
@@ -268,11 +268,13 @@ pub fn render_top_products(
     let mut lines = vec![
         format!("Top {subject} {}", range_label(from, to)),
         String::new(),
-        style::bold("  Qty  Bought    Amount  Share   Product"),
+        style::bold(&format!(
+            "  Qty  Bought    Amount {CURRENCY}  Share   Product"
+        )),
     ];
     for product in &top.products {
         lines.push(format!(
-            "{:>5}  {:>6}  {:>8}  {:>5.1}%  {}",
+            "{:>5}  {:>6}  {:>8} {CURRENCY}  {:>5.1}%  {}",
             product.quantity.normalize(),
             product.purchases,
             money(product.amount),
@@ -283,13 +285,13 @@ pub fn render_top_products(
 
     let footer = if top.products.len() == top.total_products {
         format!(
-            "{}, {} BYN",
+            "{}, {} {CURRENCY}",
             count(top.products.len(), "product"),
             money(top.shown_amount)
         )
     } else {
         format!(
-            "Top {} of {} products, {} of {} BYN",
+            "Top {} of {} products, {} of {} {CURRENCY}",
             top.products.len(),
             top.total_products,
             money(top.shown_amount),
@@ -313,7 +315,7 @@ pub fn render_found_items(
     ];
     for line in &found.lines {
         lines.push(format!(
-            "{}  {:>8} x {:<6} {:>8}  {}",
+            "{}  {:>8} {CURRENCY} x {:<6} {:>8} {CURRENCY}  {}",
             line.receipt.date,
             line.item.unit_price,
             line.item.quantity.normalize(),
@@ -323,7 +325,7 @@ pub fn render_found_items(
     }
     lines.push(String::new());
     lines.push(format!(
-        "{}, {} BYN",
+        "{}, {} {CURRENCY}",
         count(found.lines.len(), "line"),
         money(found.total)
     ));
@@ -646,11 +648,11 @@ Amounts are in USD; add 'native' for original currencies. Item amounts are alway
     const JOURNAL_DAY: &str = "2026-12-14  2 receipts  5.62 BYN";
     const JOURNAL_TOTALS: &str = "2 receipts, 3 items, 5.62 BYN";
     const JOURNAL_LINES: &str = "      4.23 BYN  Payment card  Euroopt  Food
-        1.16 x 1.072      1.24  Яблоко РБ 1кг
-        2.99 x 1          2.99  Риет-салат \"САМОЕ ВРЕМЯ\"(ветч/сыр)140г
+        1.16 BYN x 1.072      1.24 BYN  Яблоко РБ 1кг
+        2.99 BYN x 1          2.99 BYN  Риет-салат \"САМОЕ ВРЕМЯ\"(ветч/сыр)140г
       1.39 BYN  Cash          House
-        1.39 x 1          1.39  ХЛЕБЦЫ ПОЛОЦКИЕ РЖАН.ЭКСТРУЗИОННЫЕ.80Г";
-    const RANKING_HEADER: &str = "  Qty  Bought    Amount  Share   Product";
+        1.39 BYN x 1          1.39 BYN  ХЛЕБЦЫ ПОЛОЦКИЕ РЖАН.ЭКСТРУЗИОННЫЕ.80Г";
+    const RANKING_HEADER: &str = "  Qty  Bought    Amount BYN  Share   Product";
 
     fn render_journal(
         receipts: &[Receipt],
@@ -754,7 +756,7 @@ Amounts are in USD; add 'native' for original currencies. Item amounts are alway
         assert_eq!(
             out,
             format!(
-                "Receipts for all dates\n\n2026-12-14  1 receipt  1.66 BYN\n      1.66 BYN  Payment card  Euroopt  Food\n       0.829 x 2          1.66  {name}\n\n1 receipt, 1 item, 1.66 BYN"
+                "Receipts for all dates\n\n2026-12-14  1 receipt  1.66 BYN\n      1.66 BYN  Payment card  Euroopt  Food\n       0.829 BYN x 2          1.66 BYN  {name}\n\n1 receipt, 1 item, 1.66 BYN"
             )
         );
     }
@@ -803,7 +805,7 @@ Amounts are in USD; add 'native' for original currencies. Item amounts are alway
         assert_eq!(
             render_top_products(&top(87), Some("молоко"), from, to),
             format!(
-                "Top products matching \"молоко\" 2026-12-01 - 2026-12-31\n\n{RANKING_HEADER}\n    4       2     11.96   14.2%  {name}\n\nTop 1 of 87 products, 38.20 of 84.10 BYN"
+                "Top products matching \"молоко\" 2026-12-01 - 2026-12-31\n\n{RANKING_HEADER}\n    4       2     11.96 BYN   14.2%  {name}\n\nTop 1 of 87 products, 38.20 of 84.10 BYN"
             )
         );
         let single = analytics::TopProducts {
@@ -815,7 +817,7 @@ Amounts are in USD; add 'native' for original currencies. Item amounts are alway
         assert_eq!(
             render_top_products(&single, None, from, to),
             format!(
-                "Top products 2026-12-01 - 2026-12-31\n\n{RANKING_HEADER}\n    4       2     11.96   14.2%  {name}\n\n1 product, 11.96 BYN"
+                "Top products 2026-12-01 - 2026-12-31\n\n{RANKING_HEADER}\n    4       2     11.96 BYN   14.2%  {name}\n\n1 product, 11.96 BYN"
             )
         );
         assert!(render_top_products(&top(87), None, None, None).starts_with("Top products for all dates\n"));
@@ -826,7 +828,7 @@ Amounts are in USD; add 'native' for original currencies. Item amounts are alway
         super::super::style::set_for_test(false);
         assert_eq!(
             colored,
-            format!("Top products for all dates\n\n\x1b[1m{RANKING_HEADER}\x1b[0m\n    4       2     11.96   14.2%  {name}\n\nTop 1 of 87 products, 38.20 of 84.10 BYN")
+            format!("Top products for all dates\n\n\x1b[1m{RANKING_HEADER}\x1b[0m\n    4       2     11.96 BYN   14.2%  {name}\n\nTop 1 of 87 products, 38.20 of 84.10 BYN")
         );
     }
 
@@ -851,7 +853,7 @@ Amounts are in USD; add 'native' for original currencies. Item amounts are alway
         };
         assert_eq!(
             render_top_products(&top, None, None, None),
-            format!("Top products for all dates\n\n{RANKING_HEADER}\n1000.5    1234  123456.79  100.0%  А\n0.075       1      0.00    0.0%  Б\n\n2 products, 123456.79 BYN")
+            format!("Top products for all dates\n\n{RANKING_HEADER}\n1000.5    1234  123456.79 BYN  100.0%  А\n0.075       1      0.00 BYN    0.0%  Б\n\n2 products, 123456.79 BYN")
         );
     }
 
@@ -874,8 +876,8 @@ Amounts are in USD; add 'native' for original currencies. Item amounts are alway
             concat!(
                 "Items matching \"молоко\" 2026-12-01 - 2026-12-31\n",
                 "\n",
-                "2026-12-03      2.98 x 1          2.98  МОЛОКО ПИТ.УЛЬТРАПАСТ.ЯСЬ БЕЛОУС 3.2% 1Л\n",
-                "2026-12-05      0.82 x 1          0.82  МОЛОКО ДЕТ.ДЕПИ 3.2% 250МЛ\n",
+                "2026-12-03      2.98 BYN x 1          2.98 BYN  МОЛОКО ПИТ.УЛЬТРАПАСТ.ЯСЬ БЕЛОУС 3.2% 1Л\n",
+                "2026-12-05      0.82 BYN x 1          0.82 BYN  МОЛОКО ДЕТ.ДЕПИ 3.2% 250МЛ\n",
                 "\n",
                 "2 lines, 3.80 BYN",
             )
@@ -886,7 +888,7 @@ Amounts are in USD; add 'native' for original currencies. Item amounts are alway
             concat!(
                 "Items matching \"дет\" for all dates\n",
                 "\n",
-                "2026-12-05      0.82 x 1          0.82  МОЛОКО ДЕТ.ДЕПИ 3.2% 250МЛ\n",
+                "2026-12-05      0.82 BYN x 1          0.82 BYN  МОЛОКО ДЕТ.ДЕПИ 3.2% 250МЛ\n",
                 "\n",
                 "1 line, 0.82 BYN",
             )
