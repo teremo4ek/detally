@@ -1263,9 +1263,9 @@ date,account,category,amount,currency,converted amount,currency,description
         upload_html_receipts(&state, user_id).await;
         let text = run(&state, user_id, "items").await;
         assert!(text.starts_with("Receipts for all dates\n\n2026-08-28  1 receipt  17.37 BYN\n"), "{text}");
-        assert!(text.contains("     17.37 BYN  Payment card  pending\n        2.94 x 1          2.94  ПЕЧЕНЬЕ ОВС.УМНЫЙ ВЫБОР ВИКТОРИЯ 300Г"), "{text}");
-        assert!(text.contains("        3.94 x 1          3.49  ПЕЧЕНЬЕ СПАРТАК ВЕСЕННЯЯ РАПСОДИЯ 300Г"), "{text}");
-        assert!(text.contains("       16.99 x 0.644     10.94  П/Ф ЦЫПЛ.БРОЙЛ.ФИЛЕ ПО-ОСОБЕННОМУ 1КГ"), "{text}");
+        assert!(text.contains("     17.37 BYN  Payment card  pending\n        2.94 BYN x 1          2.94 BYN  ПЕЧЕНЬЕ ОВС.УМНЫЙ ВЫБОР ВИКТОРИЯ 300Г"), "{text}");
+        assert!(text.contains("        3.94 BYN x 1          3.49 BYN  ПЕЧЕНЬЕ СПАРТАК ВЕСЕННЯЯ РАПСОДИЯ 300Г"), "{text}");
+        assert!(text.contains("       16.99 BYN x 0.644     10.94 BYN  П/Ф ЦЫПЛ.БРОЙЛ.ФИЛЕ ПО-ОСОБЕННОМУ 1КГ"), "{text}");
         assert!(text.contains("\n\n2026-09-15  1 receipt  13.76 BYN\n"), "{text}");
         assert!(text.ends_with("2 receipts, 9 items, 31.13 BYN (2 pending, 31.13 BYN)"), "{text}");
     }
@@ -1328,7 +1328,7 @@ date,account,category,amount,currency,converted amount,currency,description
         upload_html_receipts(&state, user_id).await;
         let text = run(&state, user_id, "items top 3").await;
         assert!(text.starts_with("Top products for all dates\n\n"), "{text}");
-        assert!(text.contains("\n0.644       1     10.94   35.1%  П/Ф ЦЫПЛ.БРОЙЛ.ФИЛЕ ПО-ОСОБЕННОМУ 1КГ"), "{text}");
+        assert!(text.contains("\n0.644       1     10.94 BYN   35.1%  П/Ф ЦЫПЛ.БРОЙЛ.ФИЛЕ ПО-ОСОБЕННОМУ 1КГ"), "{text}");
         assert!(text.ends_with("Top 3 of 8 products, 19.42 of 31.13 BYN"), "{text}");
         assert!(run(&state, user_id, "items top").await.ends_with("8 products, 31.13 BYN"));
         let text = run(&state, user_id, "items top 5 find МОЛОКО").await;
@@ -1345,7 +1345,7 @@ date,account,category,amount,currency,converted amount,currency,description
         upload_html_receipts(&state, user_id).await;
         let text = run(&state, user_id, "items find   молоко  ").await;
         assert!(text.starts_with("Items matching \"молоко\" for all dates\n\n"), "{text}");
-        assert!(text.contains("2026-09-15      0.82 x 1          0.82  МОЛОКО ДЕТ.ДЕПИ 3.2% 250МЛ"), "{text}");
+        assert!(text.contains("2026-09-15      0.82 BYN x 1          0.82 BYN  МОЛОКО ДЕТ.ДЕПИ 3.2% 250МЛ"), "{text}");
         assert!(text.ends_with("4 lines, 7.38 BYN"), "{text}");
         assert_eq!(run(&state, user_id, "items find zzz").await, "No items matching \"zzz\".");
         assert_eq!(run(&state, user_id, "items top 5 find zzz").await, "No items matching \"zzz\".");
