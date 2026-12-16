@@ -15,7 +15,9 @@ Always run `cargo clippy` and `cargo test` before reporting work as done.
 
 - One GitHub issue per task (English), created first; then a `feature/<issue#>-<slug>` branch off `main` and a PR. Docs-only tweaks may go straight to `main` when asked
 - Commit messages in English, imperative mood
-- Plans live in `docs/plans/` (finished ones move to `completed/`) and design docs in `docs/superpowers/specs/`; both are committed
+- Plans live in `docs/plans/` and design docs in `docs/superpowers/specs/`; both are committed
+- A plan counts as closed once its PR is opened: by then it must already be in `docs/plans/completed/` (move it on the branch before opening the PR), and it stays there. A branch that reaches `main` without a PR closes its plan the same way
+- Before the move, bring the plan's checkboxes up to date: `[x]` for every step done, a short reason on the ones skipped
 
 # Code Style
 
