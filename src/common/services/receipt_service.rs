@@ -16,7 +16,9 @@ use crate::common::state::AppState;
 const MULTIPLIERS: [&str; 6] = ["х", "Х", "x", "X", "*", "×"];
 const QR_PREFIX: &str = "QR ";
 const DOCUMENT_LABEL: &str = "док";
-const TOTAL_LABEL: &str = "итого к оплате";
+const PAYABLE_LABEL: &str = "итого к оплате";
+const TOTAL_LABELS: [&str; 2] = [PAYABLE_LABEL, "итого"];
+const DISCOUNT_SUMMARY: &str = "скидк";
 const CARD_LINE_LABEL: &str = "банккарта";
 const COLUMN_WORDS: [&str; 8] = [
     "наименование",
@@ -292,23 +294,23 @@ fn split_leading_code(text: &str) -> (String, String) {
 }
 
 pub fn parse_receipt(text: &str) -> AppResult<ParsedReceipt> {
-    let mut items: Vec<ParsedItem> = Vec::new();
-    let mut total = None;
-
-    let mut state = State::Idle(Vec::new());
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !is_rule_line(line))
         .collect();
-    for (index, &line) in lines.iter().enumerate() {
-        if line.to_lowercase().contains(TOTAL_LABEL) {
-            if let State::ExpectDiscount(item) = state {
-                items.push(item.finish(Decimal::ZERO));
-            }
-            total = Some(parse_total(line, &lines[index + 1..])?);
-            break;
-        }
+    let Some(first_label) = lines.iter().position(|line| total_label(line).is_some()) else {
+        return Err(AppError::BadRequest("receipt has no total".into()));
+    };
+    // Euroopt prints an intermediate 'ИТОГО' above the payable line
+    let total_index = lines[first_label..]
+        .iter()
+        .position(|line| total_label(line) == Some(PAYABLE_LABEL))
+        .map_or(first_label, |offset| first_label + offset);
+
+    let mut items: Vec<ParsedItem> = Vec::new();
+    let mut state = State::Idle(Vec::new());
+    for &line in &lines[..first_label] {
         state = match state {
             State::Idle(name_lines) => idle_state(line, name_lines),
             State::ExpectName(code) => State::ExpectPrice {
@@ -344,9 +346,10 @@ pub fn parse_receipt(text: &str) -> AppResult<ParsedReceipt> {
         };
     }
 
-    let Some(total) = total else {
-        return Err(AppError::BadRequest("receipt has no total".into()));
-    };
+    if let State::ExpectDiscount(item) = state {
+        items.push(item.finish(Decimal::ZERO));
+    }
+    let total = parse_total(lines[total_index], &lines[total_index + 1..])?;
     if items.is_empty() {
         return Err(AppError::BadRequest("no items found in receipt".into()));
     }
@@ -479,14 +482,27 @@ fn parse_discount_line(line: &str) -> Option<Decimal> {
 fn parse_total(line: &str, following: &[&str]) -> AppResult<Decimal> {
     let token = line.split_whitespace().next_back().unwrap_or_default();
     // only a lone label falls back: a misread amount on the label line stays an error
-    let lone_label = !line
-        .to_lowercase()
-        .replace(TOTAL_LABEL, "")
+    let lone_label = !TOTAL_LABELS
+        .iter()
+        .fold(line.to_lowercase(), |lower, label| lower.replace(label, ""))
         .chars()
         .any(char::is_alphanumeric);
     parse_amount(token)
         .or_else(|| lone_label.then(|| total_after_label(following)).flatten())
         .ok_or_else(|| AppError::BadRequest(format!("cannot parse total '{token}'")))
+}
+
+// 'ИТОГО СКИДКА -0.50' sums up the discounts of a receipt and is no total
+fn total_label(line: &str) -> Option<&'static str> {
+    let lower = line.to_lowercase();
+    if lower.contains(DISCOUNT_SUMMARY) {
+        return None;
+    }
+    let start = lower.find(char::is_alphabetic)?;
+    TOTAL_LABELS
+        .iter()
+        .copied()
+        .find(|label| lower[start..].starts_with(label))
 }
 
 // OCR may put the amount on the line after a lone label, and a discounted receipt
@@ -1314,6 +1330,20 @@ mod tests {
 УИ 0000000000000000000000B6
 "#;
 
+    const SLIP_RECEIPT_TEXT: &str = r#"КАФЕ "ТЕСТКОФЕ"
+Заказ: 41
+Наименование Цена Кол. Сумма
+Латте 3.50 1шт 3.50
+Круассан 2.80 2шт 5,60
+Чай зелёный 1.50 1шт 1,50
+Подытог: 10,60
+Итого: 10,60
+Наличными 20.00
+Сдача 9,40
+Дата: 16.12.2026 Время: 20:23:36
+УИ 0000000000000000000000B7
+"#;
+
     const SOSEDI_MATCH_CSV: &str = "\
 date,account,category,amount,currency,converted amount,currency,description
 09/15/2026,Payment card,Food,-13.76,BYN,-13.76,BYN,Sosedi
@@ -1692,6 +1722,48 @@ date,account,category,amount,currency,converted amount,currency,description
         );
         let err = parse_receipt(&text).unwrap_err();
         assert!(err.to_string().contains("total mismatch"), "{err}");
+    }
+
+    #[test]
+    fn test_total_label() {
+        for payable in ["ИТОГО К ОПЛАТЕ 17.10", "иТоГО К ОПЛАТЕ", "- ИТОГО К ОПЛАТЕ 17.10"] {
+            assert_eq!(total_label(payable), Some("итого к оплате"), "{payable}");
+        }
+        for total in ["Итого: 12.50", "ИТОГО", "итого 17,10"] {
+            assert_eq!(total_label(total), Some("итого"), "{total}");
+        }
+        for not_a_total in [
+            "ИТОГО СКИДКА -0.50",
+            "Цена Кол-во Итого",
+            "Подытог: 12.50",
+            "Сумма 13,76 BYN",
+        ] {
+            assert_eq!(total_label(not_a_total), None, "{not_a_total}");
+        }
+    }
+
+    #[test]
+    fn test_parse_receipt_bare_total_label() {
+        let receipt = parse_receipt(SLIP_RECEIPT_TEXT).unwrap();
+        assert_eq!(receipt.items.len(), 3);
+        assert!(receipt.items.iter().all(|i| i.code.is_empty()));
+        let names: Vec<&str> = receipt.items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, vec!["Латте", "Круассан", "Чай зелёный"]);
+        assert_eq!(receipt.items[1].quantity, dec!(2));
+        assert_eq!(receipt.items[1].total, dec!(5.60));
+        assert_eq!(receipt.total, dec!(10.60));
+        assert_eq!(receipt.date, NaiveDate::from_ymd_opt(2026, 12, 16).unwrap());
+        assert_eq!(receipt.account, Account::Cash);
+        assert_eq!(receipt.fiscal_id, "0000000000000000000000B7");
+    }
+
+    #[test]
+    fn test_parse_receipt_payable_total_wins_over_earlier_total_line() {
+        // Euroopt prints an intermediate ИТОГО above ИТОГО К ОПЛАТЕ
+        let text = MULTILINE_RECEIPT_TEXT.replace("ИТОГО 17.10", "ИТОГО 18.00");
+        let receipt = parse_receipt(&text).unwrap();
+        assert_eq!(receipt.total, dec!(17.10));
+        assert_eq!(receipt.items.len(), 2);
     }
 
     #[test]
