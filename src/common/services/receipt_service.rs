@@ -384,21 +384,35 @@ fn parse_coded_price_line(line: &str) -> Option<(String, Decimal, Decimal, Decim
     Some((code.to_string(), unit_price, quantity, line_total))
 }
 
+fn parse_amount(token: &str) -> Option<Decimal> {
+    token.replace(',', ".").parse().ok()
+}
+
+// 'x1.000', '*0.622' or '1шт': a bare number is not a quantity, so
+// 'code price total' is no price line
+fn parse_quantity(token: &str) -> Option<Decimal> {
+    let (multiplied, rest) = match MULTIPLIERS.iter().find_map(|m| token.strip_prefix(*m)) {
+        Some(rest) => (true, rest),
+        None => (false, token),
+    };
+    let unit_start = rest.find(char::is_alphabetic).unwrap_or(rest.len());
+    let (number, unit) = rest.split_at(unit_start);
+    if !(multiplied || !unit.is_empty()) || !unit.chars().all(char::is_alphabetic) {
+        return None;
+    }
+    parse_amount(number)
+}
+
 fn parse_price_line(line: &str) -> Option<(Decimal, Decimal, Decimal)> {
     let toks: Vec<&str> = line.split_whitespace().collect();
     let (price, qty, total) = match toks.as_slice() {
-        [p, sep, q, t] if MULTIPLIERS.contains(sep) => (*p, *q, *t),
-        [p, q, t] => {
-            let qty = MULTIPLIERS.iter().find_map(|m| q.strip_prefix(*m))?;
-            (*p, qty, *t)
+        [p, sep, q, t] if MULTIPLIERS.contains(sep) => {
+            (parse_amount(p)?, parse_amount(q)?, parse_amount(t)?)
         }
+        [p, q, t] => (parse_amount(p)?, parse_quantity(q)?, parse_amount(t)?),
         _ => return None,
     };
-    Some((
-        price.parse().ok()?,
-        qty.parse().ok()?,
-        total.parse().ok()?,
-    ))
+    Some((price, qty, total))
 }
 
 fn parse_discount_line(line: &str) -> Option<Decimal> {
@@ -414,7 +428,7 @@ fn parse_discount_line(line: &str) -> Option<Decimal> {
             {
                 return None;
             }
-            let amount: Decimal = amount.parse().ok()?;
+            let amount = parse_amount(amount)?;
             Some(-amount.abs())
         }
         _ => None,
@@ -429,12 +443,9 @@ fn parse_total(line: &str, following: &[&str]) -> AppResult<Decimal> {
         .replace(TOTAL_LABEL, "")
         .chars()
         .any(char::is_alphanumeric);
-    token.parse().or_else(|e| {
-        lone_label
-            .then(|| total_after_label(following))
-            .flatten()
-            .ok_or_else(|| AppError::BadRequest(format!("cannot parse total '{token}': {e}")))
-    })
+    parse_amount(token)
+        .or_else(|| lone_label.then(|| total_after_label(following)).flatten())
+        .ok_or_else(|| AppError::BadRequest(format!("cannot parse total '{token}'")))
 }
 
 // OCR may put the amount on the line after a lone label, and a discounted receipt
@@ -442,7 +453,7 @@ fn parse_total(line: &str, following: &[&str]) -> AppResult<Decimal> {
 fn total_after_label(lines: &[&str]) -> Option<Decimal> {
     lines
         .iter()
-        .filter_map(|line| line.split_whitespace().next_back()?.parse().ok())
+        .filter_map(|line| parse_amount(line.split_whitespace().next_back()?))
         .find(|amount| *amount >= Decimal::ZERO)
 }
 
@@ -1665,6 +1676,40 @@ date,account,category,amount,currency,converted amount,currency,description
     }
 
     #[test]
+    fn test_parse_quantity_prefix_or_unit_suffix() {
+        assert_eq!(parse_quantity("*0.622"), Some(dec!(0.622)));
+        assert_eq!(parse_quantity("х1"), Some(dec!(1)));
+        assert_eq!(parse_quantity("×2.000"), Some(dec!(2.000)));
+        assert_eq!(parse_quantity("1шт"), Some(dec!(1)));
+        assert_eq!(parse_quantity("2шт"), Some(dec!(2)));
+        for not_a_quantity in ["z1", "2", "шт"] {
+            assert_eq!(parse_quantity(not_a_quantity), None, "{not_a_quantity}");
+        }
+    }
+
+    #[test]
+    fn test_parse_price_line_accepts_comma_and_unit_quantity() {
+        assert_eq!(
+            parse_price_line("10.35 *0.622 6,44"),
+            Some((dec!(10.35), dec!(0.622), dec!(6.44)))
+        );
+        assert_eq!(
+            parse_price_line("12.50 1шт 12.50"),
+            Some((dec!(12.50), dec!(1), dec!(12.50)))
+        );
+        // a bare number is not a quantity, so 'code price total' stays out of the price lines
+        assert_eq!(parse_price_line("1002345 3.20 3.20"), None);
+        assert_eq!(parse_price_line("2.99 z1 2.99"), None);
+    }
+
+    #[test]
+    fn test_parse_receipt_total_with_comma() {
+        let text = MULTILINE_RECEIPT_TEXT.replace("ИТОГО К ОПЛАТЕ 17.10", "ИТОГО К ОПЛАТЕ 17,10");
+        let receipt = parse_receipt(&text).unwrap();
+        assert_eq!(receipt.total, dec!(17.10));
+    }
+
+    #[test]
     fn test_find_receipt_uid_prefers_qr_payload() {
         let text = "УИ O00OOOOOOOOOOOOOOOOOOOOOA5\nQR 0000000000000000000000A5\n";
         assert_eq!(
@@ -1720,6 +1765,7 @@ date,account,category,amount,currency,converted amount,currency,description
         assert_eq!(parse_discount_line("Скидка -0.06"), Some(dec!(-0.06)));
         assert_eq!(parse_discount_line("Скидка= 0.45"), Some(dec!(-0.45)));
         assert_eq!(parse_discount_line("СКИДКА: 0.45"), Some(dec!(-0.45)));
+        assert_eq!(parse_discount_line("Скидка -0,06"), Some(dec!(-0.06)));
         assert_eq!(parse_discount_line("ИТОГО СКИДКА 0.45"), None);
         assert_eq!(parse_discount_line("Скидка 0.45 мусор"), None);
     }
