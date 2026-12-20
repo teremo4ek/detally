@@ -18,6 +18,18 @@ const QR_PREFIX: &str = "QR ";
 const DOCUMENT_LABEL: &str = "док";
 const TOTAL_LABEL: &str = "итого к оплате";
 const CARD_LINE_LABEL: &str = "банккарта";
+const COLUMN_WORDS: [&str; 8] = [
+    "наименование",
+    "товар",
+    "цена",
+    "кол-во",
+    "количество",
+    "сумма",
+    "итого",
+    "стоимость",
+];
+// names start with short numbers ('75 мл', '400г'); a code sharing the name's line is long
+const INLINE_CODE_MIN_LEN: usize = 6;
 pub(crate) const CURRENCY: &str = "BYN";
 // baked at build time: the OCR engine lives in the project folder and is never looked up on PATH
 const OCR_PROGRAM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tools/detally-ocr/detally-ocr");
@@ -224,36 +236,59 @@ fn idle_state(line: &str, mut name_lines: Vec<String>) -> State {
     if is_item_code(line) {
         return State::ExpectName(line.to_string());
     }
-    let price = parse_coded_price_line(line)
-        .or_else(|| parse_price_line(line).map(|(p, q, t)| (String::new(), p, q, t)));
-    if let Some((code, unit_price, quantity, line_total)) = price {
-        // coded price lines belong to the wrapped-name layout; codeless ones
-        // keep only the last line because Sosedi prints a column header above item 1
-        let name = if code.is_empty() {
-            name_lines.pop()
-        } else if name_lines.is_empty() {
-            None
-        } else {
-            Some(name_lines.join(" "))
-        };
+    if let Some((head, unit_price, quantity, line_total)) = split_price_tail(line) {
         // a stray price line (e.g. pdftotext line-wrap) must not reject the
         // whole receipt; genuinely broken blocks still fail the total check
-        if let Some(name) = name {
-            return State::ExpectDiscount(PricedItem {
-                code,
-                name,
-                unit_price,
-                quantity,
-                line_total,
-            });
-        }
-        return State::Idle(Vec::new());
+        let Some((code, name)) = item_identity(&head, &mut name_lines) else {
+            return State::Idle(Vec::new());
+        };
+        return State::ExpectDiscount(PricedItem {
+            code,
+            name,
+            unit_price,
+            quantity,
+            line_total,
+        });
     }
-    if is_document_line(line) {
+    if is_document_line(line) || is_column_header(line) {
         return State::Idle(Vec::new());
     }
     name_lines.push(line.to_string());
     State::Idle(name_lines)
+}
+
+// what stands before an item's price: nothing, a lone code, or the item's own
+// text led by its code here or on the first buffered line of a wrapped name
+fn item_identity(head: &str, name_lines: &mut Vec<String>) -> Option<(String, String)> {
+    if head.is_empty() {
+        // Sosedi prints a column header above item 1, so only the last buffered line is the name
+        return name_lines.pop().map(|name| (String::new(), name));
+    }
+    if is_item_code(head) {
+        return (!name_lines.is_empty()).then(|| (head.to_string(), name_lines.join(" ")));
+    }
+    let (mut code, head) = split_leading_code(head);
+    if code.is_empty() {
+        let Some(first) = name_lines.first_mut() else {
+            return Some((code, head));
+        };
+        (code, *first) = split_leading_code(first);
+    }
+    if code.is_empty() {
+        return Some((code, head));
+    }
+    name_lines.push(head);
+    Some((code, name_lines.join(" ")))
+}
+
+fn split_leading_code(text: &str) -> (String, String) {
+    let Some((code, rest)) = text.split_once(char::is_whitespace) else {
+        return (String::new(), text.to_string());
+    };
+    if code.len() < INLINE_CODE_MIN_LEN || !is_item_code(code) {
+        return (String::new(), text.to_string());
+    }
+    (code.to_string(), rest.trim_start().to_string())
 }
 
 pub fn parse_receipt(text: &str) -> AppResult<ParsedReceipt> {
@@ -359,6 +394,15 @@ fn is_document_line(line: &str) -> bool {
     })
 }
 
+fn is_column_header(line: &str) -> bool {
+    line.split_whitespace()
+        .filter(|word| {
+            let word = word.trim_end_matches(['.', ':', '|']).to_lowercase();
+            COLUMN_WORDS.contains(&word.as_str())
+        })
+        .count() >= 2
+}
+
 fn is_paid_by_card(text: &str) -> bool {
     let lower = text.to_lowercase();
     if lower.contains("картой") {
@@ -375,13 +419,17 @@ fn is_paid_by_card(text: &str) -> bool {
     })
 }
 
-fn parse_coded_price_line(line: &str) -> Option<(String, Decimal, Decimal, Decimal)> {
-    let (code, rest) = line.split_once(char::is_whitespace)?;
-    if !is_item_code(code) {
-        return None;
-    }
-    let (unit_price, quantity, line_total) = parse_price_line(rest.trim_start())?;
-    Some((code.to_string(), unit_price, quantity, line_total))
+// the unit price, quantity and line total that end an item line, with the text before them
+fn split_price_tail(line: &str) -> Option<(String, Decimal, Decimal, Decimal)> {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let (head, price, quantity, total) = match tokens.as_slice() {
+        [head @ .., p, sep, q, t] if MULTIPLIERS.contains(sep) => {
+            (head, parse_amount(p)?, parse_amount(q)?, parse_amount(t)?)
+        }
+        [head @ .., p, q, t] => (head, parse_amount(p)?, parse_quantity(q)?, parse_amount(t)?),
+        _ => return None,
+    };
+    Some((head.join(" "), price, quantity, total))
 }
 
 fn parse_amount(token: &str) -> Option<Decimal> {
@@ -404,15 +452,8 @@ fn parse_quantity(token: &str) -> Option<Decimal> {
 }
 
 fn parse_price_line(line: &str) -> Option<(Decimal, Decimal, Decimal)> {
-    let toks: Vec<&str> = line.split_whitespace().collect();
-    let (price, qty, total) = match toks.as_slice() {
-        [p, sep, q, t] if MULTIPLIERS.contains(sep) => {
-            (parse_amount(p)?, parse_amount(q)?, parse_amount(t)?)
-        }
-        [p, q, t] => (parse_amount(p)?, parse_quantity(q)?, parse_amount(t)?),
-        _ => return None,
-    };
-    Some((price, qty, total))
+    let (head, price, quantity, total) = split_price_tail(line)?;
+    head.is_empty().then_some((price, quantity, total))
 }
 
 fn parse_discount_line(line: &str) -> Option<Decimal> {
@@ -1258,6 +1299,21 @@ mod tests {
 
     const MULTILINE_RECEIPT_TEXT: &str = include_str!("../../../tests/fixtures/multiline_receipt.txt");
 
+    const INLINE_RECEIPT_TEXT: &str = r#"ООО "ТЕСТМАРКЕТ"
+ПЛАТЕЖНЫЙ ДОКУМЕНТ
+Цена Кол-во Итого
+1002345 Яблоки вес 1кг 3.20 *0.847 2,71
+1002346 Сок апельсиновый 0,9л 2.99 x1 2,99
+1002347 Хлеб цельнозерновой подовый
+400г 1.85 1шт 1,85
+1002348 Молоко 3.2% 930мл 1.79 1шт 1,79
+9,34
+ИТОГО К ОПЛАТЕ
+БАНК.КАРТА 9,34
+Кассир: Иванова Анна Петровна 16.12.2026 19:40:12
+УИ 0000000000000000000000B6
+"#;
+
     const SOSEDI_MATCH_CSV: &str = "\
 date,account,category,amount,currency,converted amount,currency,description
 09/15/2026,Payment card,Food,-13.76,BYN,-13.76,BYN,Sosedi
@@ -1654,13 +1710,81 @@ date,account,category,amount,currency,converted amount,currency,description
     }
 
     #[test]
-    fn test_parse_coded_price_line() {
-        let expected = Some(("4620000000001".to_string(), dec!(3.20), dec!(1.000), dec!(3.20)));
-        assert_eq!(parse_coded_price_line("4620000000001 3.20 x1.000 3.20"), expected);
-        assert_eq!(parse_coded_price_line("4620000000001 3.20 x 1.000 3.20"), expected);
-        assert_eq!(parse_coded_price_line("5 x2 10"), None);
-        assert_eq!(parse_coded_price_line("1.39 *1.000 1.39"), None);
-        assert_eq!(parse_price_line("5 x2 10"), Some((dec!(5), dec!(2), dec!(10))));
+    fn test_split_price_tail() {
+        assert_eq!(
+            split_price_tail("1002345 Яблоки вес 1кг 3.20 *0.847 2,71"),
+            Some((
+                "1002345 Яблоки вес 1кг".to_string(),
+                dec!(3.20),
+                dec!(0.847),
+                dec!(2.71)
+            ))
+        );
+        assert_eq!(
+            split_price_tail("400г 1.85 1шт 1,85"),
+            Some(("400г".to_string(), dec!(1.85), dec!(1), dec!(1.85)))
+        );
+        for line in [
+            "4620000000001 3.20 x1.000 3.20",
+            "4620000000001 3.20 x 1.000 3.20",
+        ] {
+            assert_eq!(
+                split_price_tail(line),
+                Some((
+                    "4620000000001".to_string(),
+                    dec!(3.20),
+                    dec!(1.000),
+                    dec!(3.20)
+                )),
+                "{line}"
+            );
+        }
+        assert_eq!(
+            split_price_tail("5 x2 10"),
+            Some((String::new(), dec!(5), dec!(2), dec!(10)))
+        );
+        for not_an_item in [
+            "1002345 3.20 3.20",
+            "ИТОГО 17.10",
+            "МОЛОКО ДЕТ.ДЕПИ 3.2% 250МЛ",
+            "УНП 100000000 РН СККО 100000003",
+        ] {
+            assert_eq!(split_price_tail(not_an_item), None, "{not_an_item}");
+        }
+    }
+
+    #[test]
+    fn test_is_column_header() {
+        assert!(is_column_header("Цена Кол-во Итого"));
+        assert!(is_column_header("Наименование Цена Кол. Сумма"));
+        assert!(!is_column_header("Заказ: 41"));
+        assert!(!is_column_header("МОЛОКО ДЕТ.ДЕПИ 3.2% 250МЛ"));
+    }
+
+    #[test]
+    fn test_parse_inline_receipt() {
+        let receipt = parse_receipt(INLINE_RECEIPT_TEXT).unwrap();
+        assert_eq!(receipt.items.len(), 4);
+        let codes: Vec<&str> = receipt.items.iter().map(|i| i.code.as_str()).collect();
+        assert_eq!(codes, vec!["1002345", "1002346", "1002347", "1002348"]);
+        let names: Vec<&str> = receipt.items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "Яблоки вес 1кг",
+                "Сок апельсиновый 0,9л",
+                "Хлеб цельнозерновой подовый 400г",
+                "Молоко 3.2% 930мл",
+            ]
+        );
+        assert_eq!(receipt.items[0].unit_price, dec!(3.20));
+        assert_eq!(receipt.items[0].quantity, dec!(0.847));
+        assert_eq!(receipt.items[0].total, dec!(2.71));
+        assert_eq!(receipt.items[3].quantity, dec!(1));
+        assert_eq!(receipt.total, dec!(9.34));
+        assert_eq!(receipt.date, NaiveDate::from_ymd_opt(2026, 12, 16).unwrap());
+        assert_eq!(receipt.account, Account::PaymentCard);
+        assert_eq!(receipt.fiscal_id, "0000000000000000000000B6");
     }
 
     #[test]
