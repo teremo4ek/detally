@@ -600,16 +600,23 @@ fn find_receipt_uid(text: &str) -> Option<String> {
             let payload = line.trim().strip_prefix(QR_PREFIX)?.trim();
             is_qr_fiscal_id(payload).then(|| payload.to_string())
         })
-        .or_else(|| {
-            text.lines().find_map(|line| {
-                let trimmed = line.trim();
-                trimmed
-                    .strip_prefix("УИ:")
-                    .or_else(|| trimmed.strip_prefix("УИ "))
-                    .map(|rest| rest.trim().to_string())
-                    .filter(|id| !id.is_empty())
-            })
-        })
+        .or_else(|| text.lines().find_map(|line| printed_fiscal_id(line).map(str::to_string)))
+}
+
+// Vision returns the label in any case ('Уи'), so the id keeps its own case
+fn printed_fiscal_id(line: &str) -> Option<&str> {
+    let trimmed = line.trim();
+    let after_u = trimmed
+        .strip_prefix('У')
+        .or_else(|| trimmed.strip_prefix('у'))?;
+    let after_ui = after_u
+        .strip_prefix('И')
+        .or_else(|| after_u.strip_prefix('и'))?;
+    if !after_ui.starts_with([' ', ':']) {
+        return None;
+    }
+    let id = after_ui.trim_start_matches([' ', ':']);
+    (!id.is_empty()).then_some(id)
 }
 
 enum AttachOutcome {
@@ -1961,6 +1968,19 @@ date,account,category,amount,currency,converted amount,currency,description
             find_receipt_uid(text).as_deref(),
             Some("0000000000000000000000A5")
         );
+    }
+
+    #[test]
+    fn test_find_receipt_uid_ignores_label_case() {
+        assert_eq!(
+            find_receipt_uid("Уи 0000000000000000000000B6").as_deref(),
+            Some("0000000000000000000000B6")
+        );
+        assert_eq!(
+            find_receipt_uid("уи: 0000000000000000000000B7").as_deref(),
+            Some("0000000000000000000000B7")
+        );
+        assert_eq!(find_receipt_uid("УИКЭНД 6.00 1шт 6,00"), None);
     }
 
     #[tokio::test]
