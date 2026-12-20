@@ -492,17 +492,19 @@ fn parse_total(line: &str, following: &[&str]) -> AppResult<Decimal> {
         .ok_or_else(|| AppError::BadRequest(format!("cannot parse total '{token}'")))
 }
 
-// 'ИТОГО СКИДКА -0.50' sums up the discounts of a receipt and is no total
+// 'ИТОГО СКИДКА -0.50' sums up the discounts of a receipt and is no total,
+// unlike 'ИТОГО К ОПЛАТЕ СО СКИДКОЙ 1.79'
 fn total_label(line: &str) -> Option<&'static str> {
     let lower = line.to_lowercase();
-    if lower.contains(DISCOUNT_SUMMARY) {
-        return None;
-    }
     let start = lower.find(char::is_alphabetic)?;
-    TOTAL_LABELS
+    let label = TOTAL_LABELS
         .iter()
         .copied()
-        .find(|label| lower[start..].starts_with(label))
+        .find(|label| lower[start..].starts_with(label))?;
+    let discount_summary = lower[start + label.len()..]
+        .trim_start_matches(|c: char| !c.is_alphabetic())
+        .starts_with(DISCOUNT_SUMMARY);
+    (!discount_summary).then_some(label)
 }
 
 // OCR may put the amount on the line after a lone label, and a discounted receipt
@@ -1755,7 +1757,12 @@ date,account,category,amount,currency,converted amount,currency,description
 
     #[test]
     fn test_total_label() {
-        for payable in ["ИТОГО К ОПЛАТЕ 17.10", "иТоГО К ОПЛАТЕ", "- ИТОГО К ОПЛАТЕ 17.10"] {
+        for payable in [
+            "ИТОГО К ОПЛАТЕ 17.10",
+            "иТоГО К ОПЛАТЕ",
+            "- ИТОГО К ОПЛАТЕ 17.10",
+            "ИТОГО К ОПЛАТЕ СО СКИДКОЙ 17.10",
+        ] {
             assert_eq!(total_label(payable), Some("итого к оплате"), "{payable}");
         }
         for total in ["Итого: 12.50", "ИТОГО", "итого 17,10"] {
@@ -1768,6 +1775,19 @@ date,account,category,amount,currency,converted amount,currency,description
             "Сумма 13,76 BYN",
         ] {
             assert_eq!(total_label(not_a_total), None, "{not_a_total}");
+        }
+    }
+
+    #[test]
+    fn test_parse_receipt_payable_total_line_that_mentions_a_discount() {
+        for payable in [
+            "ИТОГО К ОПЛАТЕ СО СКИДКОЙ 1.79",
+            "ИТОГО К ОПЛАТЕ СО СКИДКОЙ: 1.79",
+        ] {
+            let text = format!(
+                "Хлеб\n1.79 x1.000 1.79\n{payable}\n15.09.2026 22:07\nУИ 0000000000000000000000B8\n"
+            );
+            assert_eq!(parse_receipt(&text).unwrap().total, dec!(1.79), "{payable}");
         }
     }
 
