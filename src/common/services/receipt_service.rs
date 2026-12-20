@@ -2788,6 +2788,9 @@ date,account,category,amount,currency,converted amount,currency,description
         );
     }
 
+    // a non-fiscal slip: the paper carries neither УИ nor a QR code
+    const EXPECTED_REFUSALS: [&str; 1] = ["check8.HEIC"];
+
     #[test]
     #[ignore = "needs the built detally-ocr engine (macOS) and the gitignored real photos"]
     fn live_ocr_real_photos_parse() {
@@ -2805,7 +2808,18 @@ date,account,category,amount,currency,converted amount,currency,description
                 continue;
             }
             let name = path.file_name().unwrap().to_string_lossy();
-            match extract_image_text(&bytes).and_then(|text| parse_receipt(&text)) {
+            let refusal_expected = EXPECTED_REFUSALS.contains(&name.as_ref());
+            let parsed = extract_image_text(&bytes)
+                .map_err(|e| e.to_string())
+                .and_then(|text| {
+                    parse_receipt(&text).map_err(|e| format!("{e}\n{}", numbered_lines(&text)))
+                });
+            match parsed {
+                Ok(receipt) if refusal_expected => failures.push(format!(
+                    "{name}: expected a refusal, parsed {} items with total {}",
+                    receipt.items.len(),
+                    receipt.total
+                )),
                 Ok(receipt) => println!(
                     "{name}: {} items, total {}, date {}, id {}",
                     receipt.items.len(),
@@ -2813,10 +2827,22 @@ date,account,category,amount,currency,converted amount,currency,description
                     receipt.date,
                     receipt.fiscal_id
                 ),
-                Err(e) => failures.push(format!("{name}: {e}")),
+                Err(reason) if refusal_expected && reason.contains("no unique id") => println!(
+                    "{name}: refused as expected ({})",
+                    reason.lines().next().unwrap_or_default()
+                ),
+                Err(reason) => failures.push(format!("{name}: {reason}")),
             }
         }
         assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+    }
+
+    fn numbered_lines(text: &str) -> String {
+        text.lines()
+            .enumerate()
+            .map(|(i, line)| format!("{:>3}: {line}", i + 1))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn is_real_photo_name(name: &OsStr) -> bool {
