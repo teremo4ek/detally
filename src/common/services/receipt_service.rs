@@ -520,7 +520,14 @@ fn parse_date_token(token: &str) -> Option<NaiveDate> {
 
 fn parse_separated_date(token: &str, sep: u8) -> Option<NaiveDate> {
     let bytes = token.as_bytes();
-    if bytes.len() != 10 || bytes[2] != sep || bytes[5] != sep {
+    let format = match (sep, bytes.len()) {
+        (b'.', 10) => "%d.%m.%Y",
+        (b'.', 8) => "%d.%m.%y",
+        (b'-', 10) => "%d-%m-%Y",
+        (b'-', 8) => "%d-%m-%y",
+        _ => return None,
+    };
+    if bytes[2] != sep || bytes[5] != sep {
         return None;
     }
     if !bytes
@@ -530,7 +537,6 @@ fn parse_separated_date(token: &str, sep: u8) -> Option<NaiveDate> {
     {
         return None;
     }
-    let format = if sep == b'-' { "%d-%m-%Y" } else { "%d.%m.%Y" };
     NaiveDate::parse_from_str(token, format).ok()
 }
 
@@ -553,19 +559,35 @@ fn is_time_token(token: &str) -> bool {
 // (promo footers like 'с 01.09.2026 по 30.09.2026') only win as a fallback
 fn find_receipt_date(text: &str) -> Option<NaiveDate> {
     let mut first_plain = None;
+    // a dotted time ('20.12.36') parses as a two-digit-year date
+    let mut first_short_year = None;
     for line in text.lines() {
         let tokens: Vec<&str> = line.split_whitespace().collect();
         for (i, token) in tokens.iter().enumerate() {
             let Some(date) = parse_date_token(token) else {
                 continue;
             };
-            if tokens.get(i + 1).is_some_and(|t| is_time_token(t)) {
+            if starts_timestamp(&tokens[i + 1..]) {
                 return Some(date);
             }
-            first_plain.get_or_insert(date);
+            let slot = if token.len() == 10 {
+                &mut first_plain
+            } else {
+                &mut first_short_year
+            };
+            slot.get_or_insert(date);
         }
     }
-    first_plain
+    first_plain.or(first_short_year)
+}
+
+// '16.12.26 20:23:36' or '16.12.26 Время: 20:23:36'
+fn starts_timestamp(tokens: &[&str]) -> bool {
+    match tokens {
+        [label, time, ..] if label.ends_with(':') => is_time_token(time),
+        [time, ..] => is_time_token(time),
+        _ => false,
+    }
 }
 
 fn is_qr_fiscal_id(payload: &str) -> bool {
@@ -2085,6 +2107,34 @@ date,account,category,amount,currency,converted amount,currency,description
             NaiveDate::from_ymd_opt(2026, 11, 2)
         );
         assert_eq!(find_receipt_date("нет даты"), None);
+    }
+
+    #[test]
+    fn test_find_receipt_date_accepts_two_digit_year() {
+        assert_eq!(
+            find_receipt_date("Чек от 16.12.26"),
+            NaiveDate::from_ymd_opt(2026, 12, 16)
+        );
+        assert_eq!(
+            find_receipt_date("Чек от 16-12-26"),
+            NaiveDate::from_ymd_opt(2026, 12, 16)
+        );
+        assert_eq!(
+            find_receipt_date("Продаётся до 31.12.2026\nЧек от 16.12.26"),
+            NaiveDate::from_ymd_opt(2026, 12, 31)
+        );
+    }
+
+    #[test]
+    fn test_find_receipt_date_tolerates_time_label() {
+        assert_eq!(
+            find_receipt_date("Акция с 01.09.2026 по 30.09.2026\nДата: 16.12.26 Время: 20:23:36"),
+            NaiveDate::from_ymd_opt(2026, 12, 16)
+        );
+        assert_eq!(
+            find_receipt_date("Акция с 01.09.2026 до 23:59\nКассир: Иванова 15.09.2026 22:07:09"),
+            NaiveDate::from_ymd_opt(2026, 9, 15)
+        );
     }
 
     #[test]
