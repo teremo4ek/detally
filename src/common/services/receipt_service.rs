@@ -439,7 +439,7 @@ fn parse_amount(token: &str) -> Option<Decimal> {
     token.replace(',', ".").parse().ok()
 }
 
-// 'x1.000', '*0.622' or '1шт': a bare number is not a quantity, so
+// 'x1.000', '*0.486' or '1шт': a bare number is not a quantity, so
 // 'code price total' is no price line
 fn parse_quantity(token: &str) -> Option<Decimal> {
     let (multiplied, rest) = match MULTIPLIERS.iter().find_map(|m| token.strip_prefix(*m)) {
@@ -583,7 +583,7 @@ fn find_receipt_date(text: &str) -> Option<NaiveDate> {
     first_plain.or(first_short_year)
 }
 
-// '16.12.26 20:23:36' or '16.12.26 Время: 20:23:36'
+// '03.04.25 09:15:00' or '03.04.25 Время: 09:15:00'
 fn starts_timestamp(tokens: &[&str]) -> bool {
     match tokens {
         [label, time, ..] if label.ends_with(':') => is_time_token(time),
@@ -1349,7 +1349,7 @@ mod tests {
     const INLINE_RECEIPT_TEXT: &str = r#"ООО "ТЕСТМАРКЕТ"
 ПЛАТЕЖНЫЙ ДОКУМЕНТ
 Цена Кол-во Итого
-1002345 Яблоки вес 1кг 3.20 *0.847 2,71
+1002345 Яблоки сетка 2кг 3.20 *0.847 2,71
 1002346 Сок апельсиновый 0,9л 2.99 x1 2,99
 1002347 Хлеб цельнозерновой подовый
 400г 1.85 1шт 1,85
@@ -1371,7 +1371,7 @@ mod tests {
 Итого: 10,60
 Наличными 20.00
 Сдача 9,40
-Дата: 16.12.2026 Время: 20:23:36
+Дата: 03.04.2025 Время: 09:15:00
 УИ 0000000000000000000000B7
 "#;
 
@@ -1765,13 +1765,13 @@ date,account,category,amount,currency,converted amount,currency,description
         ] {
             assert_eq!(total_label(payable), Some("итого к оплате"), "{payable}");
         }
-        for total in ["Итого: 12.50", "ИТОГО", "итого 17,10"] {
+        for total in ["Итого: 7.40", "ИТОГО", "итого 17,10"] {
             assert_eq!(total_label(total), Some("итого"), "{total}");
         }
         for not_a_total in [
             "ИТОГО СКИДКА -0.50",
             "Цена Кол-во Итого",
-            "Подытог: 12.50",
+            "Подытог: 7.40",
             "Сумма 13,76 BYN",
         ] {
             assert_eq!(total_label(not_a_total), None, "{not_a_total}");
@@ -1801,7 +1801,7 @@ date,account,category,amount,currency,converted amount,currency,description
         assert_eq!(receipt.items[1].quantity, dec!(2));
         assert_eq!(receipt.items[1].total, dec!(5.60));
         assert_eq!(receipt.total, dec!(10.60));
-        assert_eq!(receipt.date, NaiveDate::from_ymd_opt(2026, 12, 16).unwrap());
+        assert_eq!(receipt.date, NaiveDate::from_ymd_opt(2025, 4, 3).unwrap());
         assert_eq!(receipt.account, Account::Cash);
         assert_eq!(receipt.fiscal_id, "0000000000000000000000B7");
     }
@@ -1833,9 +1833,9 @@ date,account,category,amount,currency,converted amount,currency,description
     #[test]
     fn test_split_price_tail() {
         assert_eq!(
-            split_price_tail("1002345 Яблоки вес 1кг 3.20 *0.847 2,71"),
+            split_price_tail("1002345 Яблоки сетка 2кг 3.20 *0.847 2,71"),
             Some((
-                "1002345 Яблоки вес 1кг".to_string(),
+                "1002345 Яблоки сетка 2кг".to_string(),
                 dec!(3.20),
                 dec!(0.847),
                 dec!(2.71)
@@ -1892,7 +1892,7 @@ date,account,category,amount,currency,converted amount,currency,description
         assert_eq!(
             names,
             vec![
-                "Яблоки вес 1кг",
+                "Яблоки сетка 2кг",
                 "Сок апельсиновый 0,9л",
                 "Хлеб цельнозерновой подовый 400г",
                 "Молоко 3.2% 930мл",
@@ -1922,9 +1922,9 @@ date,account,category,amount,currency,converted amount,currency,description
 
     #[test]
     fn test_parse_quantity_prefix_or_unit_suffix() {
-        assert_eq!(parse_quantity("*0.622"), Some(dec!(0.622)));
+        assert_eq!(parse_quantity("*0.486"), Some(dec!(0.486)));
         assert_eq!(parse_quantity("х1"), Some(dec!(1)));
-        assert_eq!(parse_quantity("×2.000"), Some(dec!(2.000)));
+        assert_eq!(parse_quantity("×2.500"), Some(dec!(2.500)));
         assert_eq!(parse_quantity("1шт"), Some(dec!(1)));
         assert_eq!(parse_quantity("2шт"), Some(dec!(2)));
         for not_a_quantity in ["z1", "2", "шт"] {
@@ -1935,12 +1935,12 @@ date,account,category,amount,currency,converted amount,currency,description
     #[test]
     fn test_parse_price_line_accepts_comma_and_unit_quantity() {
         assert_eq!(
-            parse_price_line("10.35 *0.622 6,44"),
-            Some((dec!(10.35), dec!(0.622), dec!(6.44)))
+            parse_price_line("7.80 *0.486 3,79"),
+            Some((dec!(7.80), dec!(0.486), dec!(3.79)))
         );
         assert_eq!(
-            parse_price_line("12.50 1шт 12.50"),
-            Some((dec!(12.50), dec!(1), dec!(12.50)))
+            parse_price_line("7.40 1шт 7.40"),
+            Some((dec!(7.40), dec!(1), dec!(7.40)))
         );
         // a bare number is not a quantity, so 'code price total' stays out of the price lines
         assert_eq!(parse_price_line("1002345 3.20 3.20"), None);
@@ -2152,15 +2152,15 @@ date,account,category,amount,currency,converted amount,currency,description
     #[test]
     fn test_find_receipt_date_accepts_two_digit_year() {
         assert_eq!(
-            find_receipt_date("Чек от 16.12.26"),
-            NaiveDate::from_ymd_opt(2026, 12, 16)
+            find_receipt_date("Чек от 03.04.25"),
+            NaiveDate::from_ymd_opt(2025, 4, 3)
         );
         assert_eq!(
-            find_receipt_date("Чек от 16-12-26"),
-            NaiveDate::from_ymd_opt(2026, 12, 16)
+            find_receipt_date("Чек от 03-04-25"),
+            NaiveDate::from_ymd_opt(2025, 4, 3)
         );
         assert_eq!(
-            find_receipt_date("Продаётся до 31.12.2026\nЧек от 16.12.26"),
+            find_receipt_date("Продаётся до 31.12.2026\nЧек от 03.04.25"),
             NaiveDate::from_ymd_opt(2026, 12, 31)
         );
     }
@@ -2168,8 +2168,8 @@ date,account,category,amount,currency,converted amount,currency,description
     #[test]
     fn test_find_receipt_date_tolerates_time_label() {
         assert_eq!(
-            find_receipt_date("Акция с 01.09.2026 по 30.09.2026\nДата: 16.12.26 Время: 20:23:36"),
-            NaiveDate::from_ymd_opt(2026, 12, 16)
+            find_receipt_date("Акция с 01.09.2026 по 30.09.2026\nДата: 03.04.25 Время: 09:15:00"),
+            NaiveDate::from_ymd_opt(2025, 4, 3)
         );
         assert_eq!(
             find_receipt_date("Акция с 01.09.2026 до 23:59\nКассир: Иванова 15.09.2026 22:07:09"),

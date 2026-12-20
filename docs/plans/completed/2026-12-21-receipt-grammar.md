@@ -9,7 +9,7 @@ Issue: #56. Branch: `feature/56-receipt-grammar`.
   - a quantity only with a multiplier (`x`, `х`, `*`, `×`), never with a unit suffix (`1шт`);
   - a decimal point only, although a receipt may print a comma in its totals;
   - one total label, `ИТОГО К ОПЛАТЕ`, although a receipt may print a bare `ИТОГО` or `Итого:`;
-  - a date with a four-digit year only, although a receipt may print `16.12.26`, with a label such as `Время:` between the date and the time;
+  - a date with a four-digit year only, although a receipt may print `03.04.25`, with a label such as `Время:` between the date and the time;
   - the printed `УИ` label in one case, although Vision returns `Уи`.
 - Decision: the parser learns the grammar receipts share, not store names. A receipt whose paper carries neither `УИ` nor QR is not imported: it has nothing to deduplicate by. Such a photo is an expected refusal of the local check.
 
@@ -26,9 +26,9 @@ Issue: #56. Branch: `feature/56-receipt-grammar`.
 
 ## Verification
 
-- `cargo test --lib receipt_service`: 80 tests pass (69 before the change); every new test was seen failing, or not compiling, before its rule was written.
+- `cargo test --lib receipt_service`: 81 tests pass (69 before the change); every new test was seen failing, or not compiling, before its rule was written.
 - `cargo test ocr -- --ignored`: all eight live OCR checks pass, including the real photos — the new fiscal receipt parses, the non-fiscal slip is `refused as expected`.
-- `cargo clippy` and `cargo test`: clean, 264 unit and 62 integration tests.
+- `cargo clippy` and `cargo test`: clean, 265 unit and 62 integration tests.
 
 ## Out of scope
 

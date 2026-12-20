@@ -325,7 +325,7 @@ tools/
 
 ## Testing
 
-- **264 unit tests** — CSV and receipt parsing, receipt matching, analytics calculations, JWT generation/validation, password hashing, NBRB rate parsing, receipt photo sniffing and routing, CLI commands/session. Nine more are live checks kept behind `#[ignore]` (see below)
+- **265 unit tests** — CSV and receipt parsing, receipt matching, analytics calculations, JWT generation/validation, password hashing, NBRB rate parsing, receipt photo sniffing and routing, CLI commands/session. Nine more are live checks kept behind `#[ignore]` (see below)
 - **62 integration tests** — 40 web flows via `tower::ServiceExt::oneshot`, 22 CLI flows by spawning the real binary (including data persistence across runs). Two more live OCR flows are kept behind `#[ignore]`
 
 ```sh
