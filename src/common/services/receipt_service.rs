@@ -386,13 +386,25 @@ pub fn parse_receipt(text: &str) -> AppResult<ParsedReceipt> {
         find_receipt_date(text).ok_or_else(|| AppError::BadRequest("receipt has no date".into()))?;
     let fiscal_id = find_receipt_uid(text)
         .ok_or_else(|| AppError::BadRequest("receipt has no unique id".into()))?;
-    let account = if is_paid_by_card(text) {
+    let account = if is_paid_by_card(text, total) {
         Account::PaymentCard
     } else {
         Account::Cash
     };
 
-    let sum: Decimal = items.iter().map(|i| i.total).sum();
+    let mut sum: Decimal = items.iter().map(|i| i.total).sum();
+    // a discount printed once at the bottom belongs to the last item, as far as the items then add up
+    let bottom_discount: Decimal = lines[first_label..]
+        .iter()
+        .filter_map(|line| parse_discount_line(line))
+        .sum();
+    if bottom_discount != Decimal::ZERO && sum + bottom_discount == total {
+        if let Some(last) = items.last_mut() {
+            last.discount += bottom_discount;
+            last.total += bottom_discount;
+            sum = total;
+        }
+    }
     if sum != total {
         if let Some(item) = unpriced {
             return Err(AppError::BadRequest(format!(
@@ -460,19 +472,23 @@ fn is_column_header(line: &str) -> bool {
         .count() >= 2
 }
 
-fn is_paid_by_card(text: &str) -> bool {
+fn is_paid_by_card(text: &str, total: Decimal) -> bool {
     let lower = text.to_lowercase();
     if lower.contains("картой") {
         return true;
     }
-    // Euroopt prints a 'Карта "Еплюс"' loyalty block on cash receipts too, so
-    // only match the 'БАНК.КАРТА' label while tolerating OCR punctuation noise
+    // Euroopt prints a 'Карта "Еплюс"' loyalty block on cash receipts too, so only the
+    // 'БАНК.КАРТА' label is matched, while tolerating OCR punctuation noise, and any
+    // other card word, like the cashless word, has to stand by a paid sum
     lower.lines().any(|line| {
         let compact: String = line
             .chars()
             .filter(|c| !matches!(c, ' ' | '.' | ',' | ';' | ':' | '-'))
             .collect();
+        let amounts: Vec<Decimal> = line.split_whitespace().filter_map(parse_amount).collect();
         compact.contains(CARD_LINE_LABEL)
+            || (line.contains("безналичн") && amounts.iter().all(|amount| *amount != Decimal::ZERO))
+            || (line.contains("карт") && amounts.contains(&total))
     })
 }
 
@@ -593,24 +609,20 @@ fn parse_price_line(line: &str) -> Option<(Decimal, Decimal, Decimal)> {
     head.is_empty().then_some((price, quantity, total))
 }
 
+// 'Скидка -0.06', 'Скидка= 0.45' or 'СКИДКА НА СУММУ =0.07-': the sign differs by store, so
+// normalize: a discount always reduces the total
 fn parse_discount_line(line: &str) -> Option<Decimal> {
-    let mut tokens = line.split_whitespace();
-    match (tokens.next(), tokens.next(), tokens.next()) {
-        (Some(label), Some(amount), None) => {
-            // Euroopt writes 'Скидка -0.06', Sosedi 'Скидка= 0.45' — the sign
-            // differs by store, so normalize: a discount always reduces the total
-            if label
-                .to_lowercase()
-                .trim_end_matches(['=', ':'])
-                != "скидка"
-            {
-                return None;
-            }
-            let amount = parse_amount(amount)?;
-            Some(-amount.abs())
-        }
-        _ => None,
+    // an item whose name starts with the word ('Скидка дня …') is no discount
+    if split_price_tail(line).is_some() {
+        return None;
     }
+    let lower = line.to_lowercase();
+    let start = lower.find(char::is_alphabetic)?;
+    if !lower[start..].starts_with(DISCOUNT_SUMMARY) {
+        return None;
+    }
+    let amount = parse_amount(line.split_whitespace().next_back()?.trim_end_matches('-'))?;
+    Some(-amount.abs())
 }
 
 fn parse_total(line: &str, following: &[&str]) -> AppResult<Decimal> {
@@ -3121,6 +3133,66 @@ N док. 00006
         let names: Vec<&str> = receipt.items.iter().map(|i| i.name.as_str()).collect();
         assert_eq!(names, vec!["Томат вес 1кг", "Капуста вес"]);
         assert_eq!(receipt.total, dec!(3.65));
+    }
+
+    #[test]
+    fn test_parse_receipt_discount_with_long_label() {
+        assert_eq!(parse_discount_line("СКИДКА НА СУММУ =0.15-"), Some(dec!(-0.15)));
+        assert_eq!(parse_discount_line("Скидка по карте 0.45"), Some(dec!(-0.45)));
+        // an item whose name starts with the word is no discount
+        assert_eq!(parse_discount_line("Скидка дня 1.50 *1.000 1.50"), None);
+
+        let text = "Губка для посуды\n=0.90 *1.000 =0.90\nСКИДКА НА СУММУ =0.15-\nИТОГО К ОПЛАТЕ =0.75\n05.12.2026 10:15\nУИ 0000000000000000000000C6\n";
+        let receipt = parse_receipt(text).unwrap();
+        assert_eq!(receipt.items.len(), 1);
+        assert_eq!(receipt.items[0].discount, dec!(-0.15));
+        assert_eq!(receipt.items[0].total, dec!(0.75));
+
+        let text = "Хлеб\n2.00 *1.000 2.00\nСкидка дня 1.50 *1.000 1.50\nИТОГО К ОПЛАТЕ 3.50\n05.12.2026 10:15\nУИ 0000000000000000000000C6\n";
+        let receipt = parse_receipt(text).unwrap();
+        assert_eq!(receipt.items.len(), 2);
+        assert!(receipt.items.iter().all(|i| i.discount == Decimal::ZERO));
+        assert_eq!(receipt.total, dec!(3.50));
+    }
+
+    #[test]
+    fn test_parse_receipt_discount_at_bottom() {
+        let text = "Хлеб\n2.00 *1.000 2.00\nСыр\n5.00 *1.000 5.00\nИТОГО\nСКИДКА ПО КАРТЕ -1.05\nИТОГО К ОПЛАТЕ 5.95\n15.09.2026 22:07\nУИ 0000000000000000000000C7\n";
+        let receipt = parse_receipt(text).unwrap();
+        assert_eq!(receipt.items.len(), 2);
+        assert_eq!(receipt.items[0].discount, Decimal::ZERO);
+        assert_eq!(receipt.items[1].discount, dec!(-1.05));
+        assert_eq!(receipt.items[1].total, dec!(3.95));
+        assert_eq!(receipt.total, dec!(5.95));
+
+        // a bottom discount that does not add up changes nothing and is an error
+        let err = parse_receipt(&text.replace("ИТОГО К ОПЛАТЕ 5.95", "ИТОГО К ОПЛАТЕ 6.00"))
+            .unwrap_err();
+        assert!(err.to_string().contains("total mismatch"), "{err}");
+    }
+
+    #[test]
+    fn test_parse_receipt_card_payment_wordings() {
+        let cashless = SLIP_RECEIPT_TEXT.replace("Наличными 20.00\nСдача 9,40", "Безналичными: 10.60");
+        assert_eq!(
+            parse_receipt(&cashless).unwrap().account,
+            Account::PaymentCard
+        );
+
+        let card_word = SLIP_RECEIPT_TEXT.replace("Наличными 20.00\nСдача 9,40", "банковская карта 10.60");
+        assert_eq!(
+            parse_receipt(&card_word).unwrap().account,
+            Account::PaymentCard
+        );
+
+        // a card word without the paid sum, and a cashless line with nothing paid, stay cash
+        let loyalty = SLIP_RECEIPT_TEXT.replace("Наличными 20.00", "Бонусная карта: 752");
+        assert_eq!(parse_receipt(&loyalty).unwrap().account, Account::Cash);
+        let nothing_paid = SLIP_RECEIPT_TEXT.replace("Наличными 20.00", "Безналичными: 0.00");
+        assert_eq!(
+            parse_receipt(&nothing_paid).unwrap().account,
+            Account::Cash
+        );
     }
 
     #[tokio::test]
