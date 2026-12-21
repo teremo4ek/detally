@@ -13,7 +13,8 @@ use crate::common::models::receipt::{
 use crate::common::models::Account;
 use crate::common::state::AppState;
 
-const MULTIPLIERS: [&str; 6] = ["х", "Х", "x", "X", "*", "×"];
+// 'ж' is how OCR reads the multiplier on a blurred photo
+const MULTIPLIERS: [char; 8] = ['х', 'Х', 'x', 'X', '*', '×', 'ж', 'Ж'];
 const QR_PREFIX: &str = "QR ";
 const DOCUMENT_LABEL: &str = "док";
 const PAYABLE_LABEL: &str = "итого к оплате";
@@ -425,7 +426,13 @@ fn is_paid_by_card(text: &str) -> bool {
 
 // the unit price, quantity and line total that end an item line, with the text before them
 fn split_price_tail(line: &str) -> Option<(String, Decimal, Decimal, Decimal)> {
-    let mut tokens: Vec<&str> = line.split_whitespace().collect();
+    let mut tokens: Vec<&str> = line
+        .split_whitespace()
+        .flat_map(|token| match split_glued_multiplier(token) {
+            Some([amount, multiplier, quantity]) => vec![amount, multiplier, quantity],
+            None => vec![token],
+        })
+        .collect();
     // '110,00 x 1,000 110,00 BYN': a currency code may follow the last amount
     if let [.., amount, code] = tokens.as_slice()
         && code.bytes().all(|b| b.is_ascii_alphabetic())
@@ -434,13 +441,70 @@ fn split_price_tail(line: &str) -> Option<(String, Decimal, Decimal, Decimal)> {
         tokens.pop();
     }
     let (head, price, quantity, total) = match tokens.as_slice() {
-        [head @ .., p, sep, q, t] if MULTIPLIERS.contains(sep) => {
-            (head, parse_amount(p)?, parse_amount(q)?, parse_amount(t)?)
+        [head @ .., first, separator, second, total] if is_multiplier_word(separator) => {
+            let first_amount = parse_amount(first)?;
+            let second_amount = parse_amount(second)?;
+            let (price, quantity) =
+                price_and_quantity((first, first_amount), (second, second_amount));
+            (head, price, quantity, parse_amount(total)?)
         }
-        [head @ .., p, q, t] => (head, parse_amount(p)?, parse_quantity(q)?, parse_amount(t)?),
+        // '4810000000000 x1.000 1.69': a quantity and a line total without a unit price,
+        // so a lone long number before such a quantity is the item's code, never its price
+        [head @ .., quantity, total]
+            if parse_quantity(quantity).is_some_and(|quantity| quantity > Decimal::ZERO)
+                && head.last().is_none_or(|before| !is_unit_price(before)) =>
+        {
+            let quantity = parse_quantity(quantity)?;
+            let total = parse_amount(total)?;
+            (head, (total / quantity).round_dp(2), quantity, total)
+        }
+        [head @ .., price, quantity, total] => {
+            (head, parse_amount(price)?, parse_quantity(quantity)?, parse_amount(total)?)
+        }
         _ => return None,
     };
     Some((head.join(" "), price, quantity, total))
+}
+
+// '50.00x1.000': a multiplier glued between two amounts is a word of its own; a pack
+// size in a name ('1*8РУЛ', 'СЛ.1*8РУЛ') is not an amount and keeps its token
+fn split_glued_multiplier(token: &str) -> Option<[&str; 3]> {
+    let (at, multiplier) = token.char_indices().find(|(_, c)| MULTIPLIERS.contains(c))?;
+    let sign_end = at + multiplier.len_utf8();
+    let (amount, quantity) = (&token[..at], &token[sign_end..]);
+    (amount.contains(['.', ','])
+        && parse_amount(amount).is_some()
+        && quantity.starts_with(|c: char| c.is_ascii_digit()))
+    .then(|| [amount, &token[at..sign_end], quantity])
+}
+
+fn is_multiplier_word(word: &str) -> bool {
+    let mut chars = word.chars();
+    chars.next().is_some_and(|c| chars.next().is_none() && MULTIPLIERS.contains(&c))
+}
+
+// '1.000 * 1.49 1.49' prints the quantity first: a price carries kopecks and a quantity
+// has three decimals or none, so the operand with exactly two decimals is the price; when
+// both or neither fit, the first operand stays the price
+fn price_and_quantity(first: (&str, Decimal), second: (&str, Decimal)) -> (Decimal, Decimal) {
+    if has_kopecks(second.0) && !has_kopecks(first.0) {
+        (second.1, first.1)
+    } else {
+        (first.1, second.1)
+    }
+}
+
+fn has_kopecks(token: &str) -> bool {
+    token
+        .strip_prefix('=')
+        .unwrap_or(token)
+        .replace(',', ".")
+        .split_once('.')
+        .is_some_and(|(_, fraction)| fraction.len() == 2)
+}
+
+fn is_unit_price(token: &str) -> bool {
+    parse_amount(token).is_some() && !(is_item_code(token) && token.len() >= INLINE_CODE_MIN_LEN)
 }
 
 // '=1,44': a price row and a total may carry the sign before their amounts
@@ -453,12 +517,16 @@ fn parse_amount(token: &str) -> Option<Decimal> {
         .ok()
 }
 
-// 'x1.000', '*0.486' or '1шт': a bare number is not a quantity, so
+// 'x1.000', '*0.486', '1шт' or 'шт×1.000': a bare number is not a quantity, so
 // 'code price total' is no price line
 fn parse_quantity(token: &str) -> Option<Decimal> {
-    let (multiplied, rest) = match MULTIPLIERS.iter().find_map(|m| token.strip_prefix(*m)) {
+    let marked = match token.char_indices().find(|(_, c)| !c.is_alphabetic()) {
+        Some((unit_end, multiplier)) if MULTIPLIERS.contains(&multiplier) => &token[unit_end..],
+        _ => token,
+    };
+    let (multiplied, rest) = match MULTIPLIERS.iter().find_map(|m| marked.strip_prefix(*m)) {
         Some(rest) => (true, rest),
-        None => (false, token),
+        None => (false, marked),
     };
     let unit_start = rest.find(char::is_alphabetic).unwrap_or(rest.len());
     let (number, unit) = rest.split_at(unit_start);
@@ -2808,6 +2876,116 @@ N док. 41
         assert_eq!(receipt.date, NaiveDate::from_ymd_opt(2024, 7, 3).unwrap());
         assert_eq!(receipt.account, Account::Cash);
         assert_eq!(receipt.fiscal_id, "0000000000000000000000C2");
+    }
+
+    const GLUED_RECEIPT_TEXT: &str = r#"ООО "ТЕСТАПТЕКА"
+Платежный документ
+Банковский чек N 1
+Набор марок          36.10x1.000 =36.10
+Конверты             14.05x1.000 =14.05
+Итого                                50.15
+ИТОГО К ОПЛАТЕ (BYN):                50.15
+Безналичными:                        50.15
+Кассир: Иванова Анна Петровна
+22.05.2024 09:41
+УИ 0000000000000000000000C3
+"#;
+
+    const NO_UNIT_PRICE_RECEIPT_TEXT: &str = r#"ООО "ТЕСТКИОСК"
+Платежный документ
+N док. 17
+Вода газированная 0,5 л
+4810000000000 х1.000 2.20
+ИТОГО 2.20
+ИТОГО К ОПЛАТЕ 2.20
+БАНК.КАРТА 2.20
+Кассир Киоск 16.06.2025 09:12:40
+УИ 0000000000000000000000C4
+"#;
+
+    #[test]
+    fn test_parse_receipt_glued_multiplier() {
+        assert_eq!(
+            split_price_tail("36.10x1.000 =36.10"),
+            Some((String::new(), dec!(36.10), dec!(1.000), dec!(36.10)))
+        );
+        // a pack size in a name has no kopecks and keeps its token
+        assert_eq!(
+            split_price_tail("БУМАГА 1*8РУЛ 3.50 1шт 3,50"),
+            Some((
+                "БУМАГА 1*8РУЛ".to_string(),
+                dec!(3.50),
+                dec!(1),
+                dec!(3.50)
+            ))
+        );
+        assert_eq!(
+            split_price_tail("БУМАГА 3-Х СЛ.1*8РУЛ 3.50 1шт 3,50"),
+            Some((
+                "БУМАГА 3-Х СЛ.1*8РУЛ".to_string(),
+                dec!(3.50),
+                dec!(1),
+                dec!(3.50)
+            ))
+        );
+
+        let receipt = parse_receipt(GLUED_RECEIPT_TEXT).unwrap();
+        let names: Vec<&str> = receipt.items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, vec!["Набор марок", "Конверты"]);
+        assert_eq!(receipt.items[1].unit_price, dec!(14.05));
+        assert_eq!(receipt.items[1].quantity, dec!(1.000));
+        assert_eq!(receipt.total, dec!(50.15));
+    }
+
+    #[test]
+    fn test_parse_quantity_ocr_multiplier() {
+        assert_eq!(parse_quantity("ж1.000"), Some(dec!(1.000)));
+        assert_eq!(parse_quantity("Ж2"), Some(dec!(2)));
+    }
+
+    #[test]
+    fn test_split_price_tail_quantity_first() {
+        assert_eq!(
+            split_price_tail("3 * 2.15 6.45"),
+            Some((String::new(), dec!(2.15), dec!(3), dec!(6.45)))
+        );
+        assert_eq!(
+            split_price_tail("1.500 × 4.20 6.30"),
+            Some((String::new(), dec!(4.20), dec!(1.500), dec!(6.30)))
+        );
+        // neither operand carries kopecks: the first stays the price
+        assert_eq!(
+            split_price_tail("5 x2 10"),
+            Some((String::new(), dec!(5), dec!(2), dec!(10)))
+        );
+    }
+
+    #[test]
+    fn test_parse_receipt_item_line_without_unit_price() {
+        assert_eq!(
+            split_price_tail("4810000000000 х0.500 1.50"),
+            Some((
+                "4810000000000".to_string(),
+                dec!(3.00),
+                dec!(0.500),
+                dec!(1.50)
+            ))
+        );
+        assert_eq!(split_price_tail("Вода х0 1.50"), None);
+
+        let receipt = parse_receipt(NO_UNIT_PRICE_RECEIPT_TEXT).unwrap();
+        assert_eq!(receipt.items.len(), 1);
+        assert_eq!(receipt.items[0].code, "4810000000000");
+        assert_eq!(receipt.items[0].name, "Вода газированная 0,5 л");
+        assert_eq!(receipt.items[0].unit_price, dec!(2.20));
+        assert_eq!(receipt.items[0].quantity, dec!(1.000));
+        assert_eq!(receipt.total, dec!(2.20));
+    }
+
+    #[test]
+    fn test_parse_quantity_unit_before_multiplier() {
+        assert_eq!(parse_quantity("шт×1.000"), Some(dec!(1.000)));
+        assert_eq!(parse_quantity("кг*0.742"), Some(dec!(0.742)));
     }
 
     #[tokio::test]
