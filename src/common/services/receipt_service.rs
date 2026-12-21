@@ -379,6 +379,12 @@ pub fn parse_receipt(text: &str) -> AppResult<ParsedReceipt> {
     }
     let total = parse_total(lines[total_index], &lines[total_index + 1..])?;
     if items.is_empty() {
+        // the receipt's only block never got its price: name it rather than report no items
+        if let Some(item) = unpriced {
+            return Err(AppError::BadRequest(format!(
+                "cannot parse price line for item '{item}'"
+            )));
+        }
         return Err(AppError::BadRequest("no items found in receipt".into()));
     }
 
@@ -386,7 +392,7 @@ pub fn parse_receipt(text: &str) -> AppResult<ParsedReceipt> {
         find_receipt_date(text).ok_or_else(|| AppError::BadRequest("receipt has no date".into()))?;
     let fiscal_id = find_receipt_uid(text)
         .ok_or_else(|| AppError::BadRequest("receipt has no unique id".into()))?;
-    let account = if is_paid_by_card(text, total) {
+    let account = if is_paid_by_card(text, &lines[first_label..], total) {
         Account::PaymentCard
     } else {
         Account::Cash
@@ -399,12 +405,15 @@ pub fn parse_receipt(text: &str) -> AppResult<ParsedReceipt> {
         .filter_map(|line| parse_discount_line(line))
         .sum();
     if bottom_discount != Decimal::ZERO
-        && sum + bottom_discount == total
         && let Some(last) = items.last_mut()
+        && let Some(discounted) = sum.checked_add(bottom_discount)
+        && discounted == total
+        && let Some(discount) = last.discount.checked_add(bottom_discount)
+        && let Some(item_total) = last.total.checked_add(bottom_discount)
     {
-        last.discount += bottom_discount;
-        last.total += bottom_discount;
-        sum = total;
+        last.discount = discount;
+        last.total = item_total;
+        sum = discounted;
     }
     if sum != total {
         if let Some(item) = unpriced {
@@ -473,24 +482,42 @@ fn is_column_header(line: &str) -> bool {
         .count() >= 2
 }
 
-fn is_paid_by_card(text: &str, total: Decimal) -> bool {
+fn is_paid_by_card(text: &str, payment: &[&str], total: Decimal) -> bool {
     let lower = text.to_lowercase();
     if lower.contains("картой") {
         return true;
     }
     // Euroopt prints a 'Карта "Еплюс"' loyalty block on cash receipts too, so only the
-    // 'БАНК.КАРТА' label is matched, while tolerating OCR punctuation noise, and any
-    // other card word, like the cashless word, has to stand by a paid sum
-    lower.lines().any(|line| {
+    // 'БАНК.КАРТА' label is matched, while tolerating OCR punctuation noise
+    let bank_card_label = lower.lines().any(|line| {
         let compact: String = line
             .chars()
             .filter(|c| !matches!(c, ' ' | '.' | ',' | ';' | ':' | '-'))
             .collect();
-        let amounts: Vec<Decimal> = line.split_whitespace().filter_map(parse_amount).collect();
         compact.contains(CARD_LINE_LABEL)
-            || (line.contains("безналичн") && amounts.iter().all(|amount| *amount != Decimal::ZERO))
-            || (line.contains("карт") && amounts.contains(&total))
-    })
+    });
+    // the card words are read below the total only: an item is called 'Картофель', and on
+    // a receipt of one item its line carries the receipt total
+    bank_card_label || payment.iter().any(|line| pays_by_card_wording(line, total))
+}
+
+// 'Безналичными: 50.15', a bare 'БЕЗНАЛИЧНЫМИ' or 'банковская карта 1.49': the cashless
+// word counts unless the sum right after it is zero, the card word only by the receipt total
+fn pays_by_card_wording(line: &str, total: Decimal) -> bool {
+    let lower = line.to_lowercase();
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
+    let cashless = tokens
+        .iter()
+        .position(|token| token.contains("безналичн"))
+        .is_some_and(|at| {
+            tokens[at + 1..]
+                .iter()
+                .find_map(|token| parse_amount(token))
+                .is_none_or(|amount| amount != Decimal::ZERO)
+        });
+    cashless
+        || (tokens.iter().any(|token| token.contains("карт"))
+            && tokens.iter().any(|token| parse_amount(token) == Some(total)))
 }
 
 // the unit price, quantity and line total that end an item line, with the text before them
@@ -525,7 +552,8 @@ fn split_price_tail(line: &str) -> Option<(String, Decimal, Decimal, Decimal)> {
         {
             let quantity = parse_quantity(quantity)?;
             let total = parse_amount(total)?;
-            (head, (total / quantity).round_dp(2), quantity, total)
+            // a quotient that does not fit is no unit price, and '/' would panic
+            (head, total.checked_div(quantity)?.round_dp(2), quantity, total)
         }
         [head @ .., price, quantity, total] => {
             (head, parse_amount(price)?, parse_quantity(quantity)?, parse_amount(total)?)
@@ -3000,6 +3028,7 @@ N док. 17
         assert_eq!(receipt.items[1].unit_price, dec!(14.05));
         assert_eq!(receipt.items[1].quantity, dec!(1.000));
         assert_eq!(receipt.total, dec!(50.15));
+        assert_eq!(receipt.account, Account::PaymentCard);
     }
 
     #[test]
@@ -3037,6 +3066,21 @@ N док. 17
             ))
         );
         assert_eq!(split_price_tail("Вода х0 1.50"), None);
+        // a quotient that does not terminate is rounded to kopecks
+        assert_eq!(
+            split_price_tail("4810000000000 х3.000 1.00"),
+            Some((
+                "4810000000000".to_string(),
+                dec!(0.33),
+                dec!(3.000),
+                dec!(1.00)
+            ))
+        );
+        // a quotient that does not fit is no unit price
+        assert_eq!(
+            split_price_tail("4810000000000 х0.0000000000000000000000000001 79228162514264337593543950335"),
+            None
+        );
 
         let receipt = parse_receipt(NO_UNIT_PRICE_RECEIPT_TEXT).unwrap();
         assert_eq!(receipt.items.len(), 1);
@@ -3118,6 +3162,16 @@ N док. 00006
     }
 
     #[test]
+    fn test_parse_receipt_single_unpriced_item_names_item() {
+        let text = "ООО \"ТЕСТМАРКЕТ\"\n1000001\nГруша конференция 1кг\n2.10 z1 2.10\nИТОГО К ОПЛАТЕ 2.10\n05.12.2026 10:15\nУИ 0000000000000000000000B5\n";
+        let err = parse_receipt(text).unwrap_err().to_string();
+        assert!(
+            err.contains("cannot parse price line for item 'Груша конференция 1кг 2.10 z1 2.10'"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn test_parse_receipt_number_line_before_item_with_own_code() {
         let text = "ООО \"ТЕСТМАРКЕТ\"\n0000123\n1002345 Яблоки сетка 2кг 3.20 *0.847 2,71\nИТОГО К ОПЛАТЕ 2.71\n05.12.2026 10:15\nУИ 0000000000000000000000B5\n";
         let receipt = parse_receipt(text).unwrap();
@@ -3125,6 +3179,18 @@ N док. 00006
         assert_eq!(receipt.items[0].code, "1002345");
         assert_eq!(receipt.items[0].name, "Яблоки сетка 2кг");
         assert_eq!(receipt.total, dec!(2.71));
+    }
+
+    #[test]
+    fn test_parse_receipt_number_line_before_inline_item_without_code() {
+        // the item line carries a name of its own but no code: the digit line is dropped
+        // just the same, and the register number is not read as the item's code
+        let text = "ООО \"ТЕСТМАРКЕТ\"\n0000123\nГруши свежие 3.10 *1.000 3.10\nИТОГО К ОПЛАТЕ 3.10\n05.12.2026 10:15\nУИ 0000000000000000000000B5\n";
+        let receipt = parse_receipt(text).unwrap();
+        assert_eq!(receipt.items.len(), 1);
+        assert_eq!(receipt.items[0].code, "");
+        assert_eq!(receipt.items[0].name, "Груши свежие");
+        assert_eq!(receipt.items[0].total, dec!(3.10));
     }
 
     #[test]
@@ -3170,6 +3236,46 @@ N док. 00006
         let err = parse_receipt(&text.replace("ИТОГО К ОПЛАТЕ 5.95", "ИТОГО К ОПЛАТЕ 6.00"))
             .unwrap_err();
         assert!(err.to_string().contains("total mismatch"), "{err}");
+    }
+
+    #[test]
+    fn test_parse_receipt_bottom_discount_beyond_the_decimal_range_is_refused() {
+        for text in [
+            "Сливки\n50000000000000000000000000000 *1.000 50000000000000000000000000000\nИТОГО\nСКИДКА НА ЧЕК -50000000000000000000000000000\nИТОГО К ОПЛАТЕ 1.00\n15.09.2026 22:07\nУИ 0000000000000000000000C7\n",
+            "Сливки\n25000000000000000000000000000 *1.000 25000000000000000000000000000\nСметана\n25000000000000000000000000000 *1.000 25000000000000000000000000000\nВозврат\n-70000000000000000000000000000 *1.000 -70000000000000000000000000000\nИТОГО\nСКИДКА НА ЧЕК -30000000000000000000000000000\nИТОГО К ОПЛАТЕ -50000000000000000000000000000\n15.09.2026 22:07\nУИ 0000000000000000000000C7\n",
+        ] {
+            let err = parse_receipt(text).unwrap_err();
+            assert!(
+                matches!(err, AppError::BadRequest(ref msg) if msg.contains("total mismatch")),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_receipt_card_word_in_item_name_stays_cash() {
+        // a single item carries the receipt total on its own line, so a card word in its
+        // name is no payment by card
+        let text = "Картофель розовый 2.04 х 0.815 1.66\nИТОГО К ОПЛАТЕ 1.66\nНАЛИЧНЫМИ 1.66\n05.12.2026 10:15\nУИ 0000000000000000000000B5\n";
+        let receipt = parse_receipt(text).unwrap();
+        assert_eq!(receipt.items.len(), 1);
+        assert_eq!(receipt.items[0].name, "Картофель розовый");
+        assert_eq!(receipt.total, dec!(1.66));
+        assert_eq!(receipt.account, Account::Cash);
+    }
+
+    #[test]
+    fn test_parse_receipt_cashless_word_without_amount() {
+        // the cashless word alone names the payment form; only a zero sum right after it
+        // says that nothing was paid that way
+        let account = |payment: &str| {
+            parse_receipt(&SLIP_RECEIPT_TEXT.replace("Наличными 20.00\nСдача 9,40", payment))
+                .unwrap()
+                .account
+        };
+        assert_eq!(account("БЕЗНАЛИЧНЫМИ"), Account::PaymentCard);
+        assert_eq!(account("Безналичными: 10.60 Сдача 0.00"), Account::PaymentCard);
+        assert_eq!(account("Наличными 10.60 Безналичными: 0.00"), Account::Cash);
     }
 
     #[test]
