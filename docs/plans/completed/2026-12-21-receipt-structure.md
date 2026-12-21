@@ -2,8 +2,6 @@
 
 Issue: #58. Branch: `feature/58-receipt-structure`.
 
-To resume in a new session: check out the branch, read this file, continue at the first unchecked box.
-
 ## Context
 
 - `parse_receipt` in `src/common/services/receipt_service.rs` reads receipts of stores it has never seen when they follow the shared structure of a Belarusian payment document. This is the second pass, after #56 and PR #57.
@@ -94,16 +92,26 @@ The live check `live_ocr_real_photos_parse`:
 
 - [x] 0. Issue #58 and the branch.
 - [x] 1. This plan in the repository.
-- [ ] 2. The thirteen samples, committed by the user: `git add tests/fixtures/check10.png tests/fixtures/check11.jpg tests/fixtures/check12.jpg tests/fixtures/check13.jpg tests/fixtures/check14.jpeg tests/fixtures/check15.jpg tests/fixtures/check16.jpeg tests/fixtures/check17.jpg tests/fixtures/check18.png tests/fixtures/content_*.jpg`.
+- [x] 2. The thirteen samples, committed by the user in `5ce7fd0`. The agent's own `git add` of them was denied by the permission check, so the step was left to the user.
 - [x] 3. Stage A, rules 1–5: `check10` and `check16` import. Rules 3 and 4 went to stage B, where the sample that needs them is.
 - [x] 4. Stage B, rules 3–8: `check12` imports, and the tails of item lines. `check13` now reads its items and is refused by `no unique id`, the true reason for a receipt of 2017.
 - [x] 5. Stage C, rules 11–13: names and blocks. The error of a block without a price now carries the block's lines with single spaces.
 - [x] 6. Stage D, rules 9, 10, 14: discounts and payment.
 - [x] 7. The live check: `KNOWN_REFUSALS`, `content_*`.
 - [x] 8. `CLAUDE.md` (Gotchas, New Receipt Layout, and the line about fixtures in Testing) and `README.md` (the Receipts section, the fixtures tree, the test counts).
-- [ ] 9. Move this plan to `docs/plans/completed/`, open the PR.
+- [x] 9. Move this plan to `docs/plans/completed/`, open the PR.
 
 After every stage: the new test is red before its rule exists, `cargo test --lib receipt_service` is green, and the box is ticked in a commit.
+
+## After the review
+
+The whole-branch review found one critical and six important issues. They are fixed on the branch; the rules above stay as they were written.
+
+- Rule 10 is narrower and more precise than written. The card words (`безналичн`, `карт` with the total) are read from the first total label on only: a single-item receipt carries its total on the item's own line, and an item called `Картофель` made a cash receipt read as paid by card. A line with `безналичн` counts unless the first amount after the word is zero.
+- Rule 7 divides with `checked_div`, and the bottom discount of rule 14 is added with `checked_add`: an amount outside the `Decimal` range is no item and no discount, not a panic.
+- Rule 12 is broader than written: the digit line is dropped before any item line that carries text, with or without a code of its own. On the layout `code / name and price on one line` the code is lost; the name and the amounts are right.
+- Rule 11: a receipt whose only block never got its price is refused with `cannot parse price line for item '…'`, as it is when the items do not add up.
+- Left as they are, for the owner to decide: rule 6 swaps an integer price with a two-decimal quantity (`3 x 0.50 1.50`); a bottom discount larger than the last item makes its line total negative; a name longer than four lines imports by its last line only, without a code; a discount line with a glued amount or a currency code (`Скидка-0.06`, `Скидка 0.45 BYN`) is not read.
 
 ## Verification
 
@@ -113,6 +121,8 @@ After every stage: the new test is red before its rule exists, `cargo test --lib
 - For every new rule a wrong reading ends in an error, never in an import.
 - Before a commit: the leak check — the tokens of the added lines of the diff against the engine output of every personal photo (`check5`–`check9`), intersected with `grep -F -x -f`.
 - `git status`: the new samples are committed, the personal photos `check5`–`check9` are untracked.
+
+Results: `cargo clippy --all-targets` shows only the warning that `main` already has (`items_after_test_module` in `src/cli.rs`); `cargo test` passes 285 unit and 62 integration tests; `cargo test ocr -- --ignored` passes 6 + 2: `check10`, `check12` and `check16` import, the other ten public samples are `refused as expected`; the leak check shares generic receipt vocabulary only.
 
 ## Out of scope
 
