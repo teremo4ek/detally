@@ -95,7 +95,7 @@ The live check `live_ocr_real_photos_parse`:
 - [x] 0. Issue #58 and the branch.
 - [x] 1. This plan in the repository.
 - [ ] 2. The thirteen samples, committed by the user: `git add tests/fixtures/check10.png tests/fixtures/check11.jpg tests/fixtures/check12.jpg tests/fixtures/check13.jpg tests/fixtures/check14.jpeg tests/fixtures/check15.jpg tests/fixtures/check16.jpeg tests/fixtures/check17.jpg tests/fixtures/check18.png tests/fixtures/content_*.jpg`.
-- [ ] 3. Stage A, rules 1–5: `check10` and `check16` import.
+- [x] 3. Stage A, rules 1–5: `check10` and `check16` import. Rules 3 and 4 went to stage B, where the sample that needs them is.
 - [ ] 4. Stage B, rules 6–8: `check12` imports, and the tails of item lines.
 - [ ] 5. Stage C, rules 11–13: names and blocks.
 - [ ] 6. Stage D, rules 9, 10, 14: discounts and payment.

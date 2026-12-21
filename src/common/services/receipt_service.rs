@@ -17,7 +17,8 @@ const MULTIPLIERS: [&str; 6] = ["х", "Х", "x", "X", "*", "×"];
 const QR_PREFIX: &str = "QR ";
 const DOCUMENT_LABEL: &str = "док";
 const PAYABLE_LABEL: &str = "итого к оплате";
-const TOTAL_LABELS: [&str; 2] = [PAYABLE_LABEL, "итого"];
+const PAYABLE_WORDS: &str = "к оплате";
+const TOTAL_LABELS: [&str; 3] = [PAYABLE_LABEL, "итого", PAYABLE_WORDS];
 const DISCOUNT_SUMMARY: &str = "скидк";
 const CARD_LINE_LABEL: &str = "банккарта";
 const COLUMN_WORDS: [&str; 8] = [
@@ -305,7 +306,7 @@ pub fn parse_receipt(text: &str) -> AppResult<ParsedReceipt> {
     // Euroopt prints an intermediate 'ИТОГО' above the payable line
     let total_index = lines[first_label..]
         .iter()
-        .position(|line| total_label(line) == Some(PAYABLE_LABEL))
+        .position(|line| total_label(line).is_some_and(is_payable))
         .map_or(first_label, |offset| first_label + offset);
 
     let mut items: Vec<ParsedItem> = Vec::new();
@@ -424,7 +425,14 @@ fn is_paid_by_card(text: &str) -> bool {
 
 // the unit price, quantity and line total that end an item line, with the text before them
 fn split_price_tail(line: &str) -> Option<(String, Decimal, Decimal, Decimal)> {
-    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let mut tokens: Vec<&str> = line.split_whitespace().collect();
+    // '110,00 x 1,000 110,00 BYN': a currency code may follow the last amount
+    if let [.., amount, code] = tokens.as_slice()
+        && code.bytes().all(|b| b.is_ascii_alphabetic())
+        && parse_amount(amount).is_some()
+    {
+        tokens.pop();
+    }
     let (head, price, quantity, total) = match tokens.as_slice() {
         [head @ .., p, sep, q, t] if MULTIPLIERS.contains(sep) => {
             (head, parse_amount(p)?, parse_amount(q)?, parse_amount(t)?)
@@ -435,8 +443,14 @@ fn split_price_tail(line: &str) -> Option<(String, Decimal, Decimal, Decimal)> {
     Some((head.join(" "), price, quantity, total))
 }
 
+// '=1,44': a price row and a total may carry the sign before their amounts
 fn parse_amount(token: &str) -> Option<Decimal> {
-    token.replace(',', ".").parse().ok()
+    token
+        .strip_prefix('=')
+        .unwrap_or(token)
+        .replace(',', ".")
+        .parse()
+        .ok()
 }
 
 // 'x1.000', '*0.486' or '1шт': a bare number is not a quantity, so
@@ -487,9 +501,16 @@ fn parse_total(line: &str, following: &[&str]) -> AppResult<Decimal> {
         .fold(line.to_lowercase(), |lower, label| lower.replace(label, ""))
         .chars()
         .any(char::is_alphanumeric);
-    parse_amount(token)
+    // the last amount of the label line: '110,00 BYN' may carry a currency code after it
+    line.split_whitespace()
+        .filter_map(parse_amount)
+        .next_back()
         .or_else(|| lone_label.then(|| total_after_label(following)).flatten())
         .ok_or_else(|| AppError::BadRequest(format!("cannot parse total '{token}'")))
+}
+
+fn is_payable(label: &str) -> bool {
+    label.ends_with(PAYABLE_WORDS)
 }
 
 // 'ИТОГО СКИДКА -0.50' sums up the discounts of a receipt and is no total,
@@ -2723,6 +2744,70 @@ date,account,category,amount,currency,converted amount,currency,description
             matches!(err, AppError::BadRequest(ref msg) if msg.contains("cannot decode image")),
             "{err:?}"
         );
+    }
+
+    const EQUALS_RECEIPT_TEXT: &str = r#"ООО "ТЕСТЦЕНТР"
+УНП 100000010
+Платежный документ N док. 01234567
+Набор кнопок
+=2,35 *1.000 =2,35
+Коврик для мыши
+=4,10 *1.000 =4,10
+Кабель USB
+=1,25 *1.000 =1,25
+ИТОГО К ОПЛАТЕ: 7.70
+Оплачено 7.70
+09.03.2026 10:12:45
+УИ 0000000000000000000000C1
+"#;
+
+    const CURRENCY_CODE_RECEIPT_TEXT: &str = r#"Банк Тест 03.07.2024
+12:15:09
+ООО "ТЕСТУПАК"
+УНП: 100000012
+Рег. N: 100000013
+Платёжный документ
+N док. 41
+Кассир: КАССИР 2
+Коробка картонная
+12,40 x 1,000 12,40 BYN
+К оплате: 12,40 BYN
+Наличные: 12,40 BYN
+УИ: 0000000000000000000000C2
+"#;
+
+    #[test]
+    fn test_parse_receipt_amounts_with_equals_sign() {
+        let receipt = parse_receipt(EQUALS_RECEIPT_TEXT).unwrap();
+        assert_eq!(receipt.items.len(), 3);
+        let names: Vec<&str> = receipt.items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, vec!["Набор кнопок", "Коврик для мыши", "Кабель USB"]);
+        assert_eq!(receipt.items[1].unit_price, dec!(4.10));
+        assert_eq!(receipt.items[1].quantity, dec!(1.000));
+        assert_eq!(receipt.items[1].total, dec!(4.10));
+        assert_eq!(receipt.total, dec!(7.70));
+        assert_eq!(receipt.date, NaiveDate::from_ymd_opt(2026, 3, 9).unwrap());
+        assert_eq!(receipt.account, Account::Cash);
+        assert_eq!(receipt.fiscal_id, "0000000000000000000000C1");
+    }
+
+    #[test]
+    fn test_parse_receipt_currency_code_after_amounts() {
+        assert_eq!(
+            split_price_tail("12,40 x 1,000 12,40 BYN"),
+            Some((String::new(), dec!(12.40), dec!(1.000), dec!(12.40)))
+        );
+        assert_eq!(total_label("К оплате: 12,40 BYN"), Some("к оплате"));
+        assert_eq!(total_label("К ОПЛАТЕ"), Some("к оплате"));
+
+        let receipt = parse_receipt(CURRENCY_CODE_RECEIPT_TEXT).unwrap();
+        assert_eq!(receipt.items.len(), 1);
+        assert_eq!(receipt.items[0].name, "Коробка картонная");
+        assert_eq!(receipt.items[0].total, dec!(12.40));
+        assert_eq!(receipt.total, dec!(12.40));
+        assert_eq!(receipt.date, NaiveDate::from_ymd_opt(2024, 7, 3).unwrap());
+        assert_eq!(receipt.account, Account::Cash);
+        assert_eq!(receipt.fiscal_id, "0000000000000000000000C2");
     }
 
     #[tokio::test]
