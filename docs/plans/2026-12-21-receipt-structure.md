@@ -100,7 +100,7 @@ The live check `live_ocr_real_photos_parse`:
 - [x] 5. Stage C, rules 11–13: names and blocks. The error of a block without a price now carries the block's lines with single spaces.
 - [x] 6. Stage D, rules 9, 10, 14: discounts and payment.
 - [x] 7. The live check: `KNOWN_REFUSALS`, `content_*`.
-- [ ] 8. `CLAUDE.md` (Gotchas, New Receipt Layout, and the line about fixtures in Testing) and `README.md` (the Receipts section, the test counts).
+- [x] 8. `CLAUDE.md` (Gotchas, New Receipt Layout, and the line about fixtures in Testing) and `README.md` (the Receipts section, the fixtures tree, the test counts).
 - [ ] 9. Move this plan to `docs/plans/completed/`, open the PR.
 
 After every stage: the new test is red before its rule exists, `cargo test --lib receipt_service` is green, and the box is ticked in a commit.
