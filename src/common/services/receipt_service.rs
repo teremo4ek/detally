@@ -34,6 +34,8 @@ const COLUMN_WORDS: [&str; 8] = [
 ];
 // names start with short numbers ('75 мл', '400г'); a code sharing the name's line is long
 const INLINE_CODE_MIN_LEN: usize = 6;
+// a name wraps over two or three lines: its own and at most three more
+const NAME_MAX_LINES: usize = 4;
 pub(crate) const CURRENCY: &str = "BYN";
 // baked at build time: the OCR engine lives in the project folder and is never looked up on PATH
 const OCR_PROGRAM: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tools/detally-ocr/detally-ocr");
@@ -232,7 +234,7 @@ impl PricedItem {
 enum State {
     Idle(Vec<String>),
     ExpectName(String),
-    ExpectPrice { code: String, name: String },
+    ExpectPrice { code: String, name: Vec<String> },
     ExpectDiscount(PricedItem),
 }
 
@@ -311,33 +313,51 @@ pub fn parse_receipt(text: &str) -> AppResult<ParsedReceipt> {
         .map_or(first_label, |offset| first_label + offset);
 
     let mut items: Vec<ParsedItem> = Vec::new();
+    // the first block that never got its price: it matters only when the items do not add up
+    let mut unpriced: Option<String> = None;
     let mut state = State::Idle(Vec::new());
     for &line in &lines[..first_label] {
         state = match state {
             State::Idle(name_lines) => idle_state(line, name_lines),
-            State::ExpectName(code) => State::ExpectPrice {
-                code,
-                name: line.to_string(),
+            State::ExpectName(code) => match split_price_tail(line) {
+                // a receipt or register number on a line of its own is no item code
+                // when the next line is an item with a code or a name of its own
+                Some((head, ..)) if !head.is_empty() => idle_state(line, Vec::new()),
+                _ => State::ExpectPrice {
+                    code,
+                    name: vec![line.to_string()],
+                },
             },
-            State::ExpectPrice { code, name } => match parse_price_line(line) {
+            State::ExpectPrice { code, mut name } => match parse_price_line(line) {
                 Some((unit_price, quantity, line_total)) => {
                     State::ExpectDiscount(PricedItem {
                         code,
-                        name,
+                        name: join_lines(&name),
                         unit_price,
                         quantity,
                         line_total,
                     })
                 }
+                // a block that never gets its price is junk when the receipt adds up
+                // without it, and an error when it does not
+                None if ends_open_block(line) => {
+                    unpriced.get_or_insert_with(|| join_lines(&name));
+                    idle_state(line, Vec::new())
+                }
+                None if name.len() >= NAME_MAX_LINES => idle_state(line, Vec::new()),
                 None => {
-                    return Err(AppError::BadRequest(format!(
-                        "cannot parse price line for item '{name}': '{line}'"
-                    )))
+                    name.push(line.to_string());
+                    State::ExpectPrice { code, name }
                 }
             },
             State::ExpectDiscount(item) => match parse_discount_line(line) {
                 Some(discount) => {
                     items.push(item.finish(discount));
+                    State::Idle(Vec::new())
+                }
+                // '1кг' on a line of its own is the unit of the item before, not the start of the next name
+                None if is_unit_line(line) => {
+                    items.push(item.finish(Decimal::ZERO));
                     State::Idle(Vec::new())
                 }
                 None => {
@@ -348,8 +368,14 @@ pub fn parse_receipt(text: &str) -> AppResult<ParsedReceipt> {
         };
     }
 
-    if let State::ExpectDiscount(item) = state {
-        items.push(item.finish(Decimal::ZERO));
+    match state {
+        State::ExpectDiscount(item) => {
+            items.push(item.finish(Decimal::ZERO));
+        }
+        State::ExpectPrice { name, .. } => {
+            unpriced.get_or_insert_with(|| join_lines(&name));
+        }
+        _ => {}
     }
     let total = parse_total(lines[total_index], &lines[total_index + 1..])?;
     if items.is_empty() {
@@ -368,6 +394,11 @@ pub fn parse_receipt(text: &str) -> AppResult<ParsedReceipt> {
 
     let sum: Decimal = items.iter().map(|i| i.total).sum();
     if sum != total {
+        if let Some(item) = unpriced {
+            return Err(AppError::BadRequest(format!(
+                "cannot parse price line for item '{item}'"
+            )));
+        }
         return Err(AppError::BadRequest(format!(
             "receipt total mismatch: items sum {sum}, receipt total {total}"
         )));
@@ -384,6 +415,27 @@ pub fn parse_receipt(text: &str) -> AppResult<ParsedReceipt> {
 
 fn is_item_code(line: &str) -> bool {
     !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit())
+}
+
+// a line that starts something new, so an open block before it has to stand without a price
+fn ends_open_block(line: &str) -> bool {
+    is_item_code(line)
+        || split_price_tail(line).is_some()
+        || is_document_line(line)
+        || is_column_header(line)
+}
+
+fn is_unit_line(line: &str) -> bool {
+    !line.contains(char::is_whitespace) && parse_quantity(line).is_some()
+}
+
+// the lines of a wrapped name as one name, without the column spacing of a misread price line
+fn join_lines(lines: &[String]) -> String {
+    lines
+        .iter()
+        .flat_map(|line| line.split_whitespace())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn is_rule_line(line: &str) -> bool {
@@ -2986,6 +3038,89 @@ N док. 17
     fn test_parse_quantity_unit_before_multiplier() {
         assert_eq!(parse_quantity("шт×1.000"), Some(dec!(1.000)));
         assert_eq!(parse_quantity("кг*0.742"), Some(dec!(0.742)));
+    }
+
+    const WRAPPED_CODED_RECEIPT_TEXT: &str = r#"ООО "ТЕСТТОРГ"
+Платежный документ
+N док. 00006
+1000001
+Круассан сливочный с
+шоколадной начинкой, 90 г
+2.50            х 1.000            2.50
+1000002
+Вода минеральная
+газированная 1,5 л
+1.20            х 2.000            2.40
+ИТОГО К ОПЛАТЕ                                                            4.90
+02-11-2026 18:34
+УИ: 0000000000000000000000C5
+"#;
+
+    #[test]
+    fn test_parse_receipt_name_wraps_between_code_and_price() {
+        let receipt = parse_receipt(WRAPPED_CODED_RECEIPT_TEXT).unwrap();
+        let codes: Vec<&str> = receipt.items.iter().map(|i| i.code.as_str()).collect();
+        assert_eq!(codes, vec!["1000001", "1000002"]);
+        let names: Vec<&str> = receipt.items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "Круассан сливочный с шоколадной начинкой, 90 г",
+                "Вода минеральная газированная 1,5 л",
+            ]
+        );
+        assert_eq!(receipt.items[1].quantity, dec!(2.000));
+        assert_eq!(receipt.total, dec!(4.90));
+    }
+
+    #[test]
+    fn test_parse_receipt_number_block_without_price_is_dropped() {
+        // a register number on a line of its own opens a block that never gets a price;
+        // the receipt adds up without it, so it is junk and is dropped
+        let junk_at_boundary = "ООО \"ТЕСТМАРКЕТ\"\n0000123\nПлатежный документ N док. 00007\n1000001\nЯблоко РБ 1кг\n1.16 х 1.072 1.24\nИТОГО К ОПЛАТЕ 1.24\n02-11-2026 18:34\nУИ: 0000000000000000000000B5\n";
+        let receipt = parse_receipt(junk_at_boundary).unwrap();
+        assert_eq!(receipt.items.len(), 1);
+        assert_eq!(receipt.items[0].name, "Яблоко РБ 1кг");
+        assert_eq!(receipt.total, dec!(1.24));
+
+        // more than three lines without a price make a block junk as well
+        let long_junk = "ООО \"ТЕСТТЕРМИНАЛ\"\n000\nКАРТ-ЧЕК: 7/11\nДЛЯ КЛИЕНТА\n03.05.2025 10:08\nКОД: 00\nAID: A0000000041010\n1000001\nЯблоко РБ 1кг\n1.16 х 1.072 1.24\nИТОГО К ОПЛАТЕ 1.24\n02-11-2026 18:34\nУИ: 0000000000000000000000B5\n";
+        let receipt = parse_receipt(long_junk).unwrap();
+        assert_eq!(receipt.items.len(), 1);
+        assert_eq!(receipt.items[0].name, "Яблоко РБ 1кг");
+        assert_eq!(receipt.total, dec!(1.24));
+    }
+
+    #[test]
+    fn test_parse_receipt_unpriced_block_names_item_when_sum_differs() {
+        // the item's price line is unreadable: the error names the item and its lines
+        let text = map_line_containing(RECEIPT_TEXT, "х1", |l| l.replacen("х1", "z1", 1));
+        let err = parse_receipt(&text).unwrap_err().to_string();
+        assert!(
+            err.contains(
+                "cannot parse price line for item 'Риет-салат \"САМОЕ ВРЕМЯ\"(ветч/сыр)140г 2.99 z1 2.99'"
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn test_parse_receipt_number_line_before_item_with_own_code() {
+        let text = "ООО \"ТЕСТМАРКЕТ\"\n0000123\n1002345 Яблоки сетка 2кг 3.20 *0.847 2,71\nИТОГО К ОПЛАТЕ 2.71\n05.12.2026 10:15\nУИ 0000000000000000000000B5\n";
+        let receipt = parse_receipt(text).unwrap();
+        assert_eq!(receipt.items.len(), 1);
+        assert_eq!(receipt.items[0].code, "1002345");
+        assert_eq!(receipt.items[0].name, "Яблоки сетка 2кг");
+        assert_eq!(receipt.total, dec!(2.71));
+    }
+
+    #[test]
+    fn test_parse_receipt_unit_line_after_item_stays_out_of_next_name() {
+        let text = "1000001 Томат вес 1кг 3.10 *0.500 1.55\n1кг\n1000002 Капуста вес 2.10 *1.000 2.10\nИТОГО К ОПЛАТЕ 3.65\n05.12.2026 10:15\nУИ 0000000000000000000000B5\n";
+        let receipt = parse_receipt(text).unwrap();
+        let names: Vec<&str> = receipt.items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, vec!["Томат вес 1кг", "Капуста вес"]);
+        assert_eq!(receipt.total, dec!(3.65));
     }
 
     #[tokio::test]

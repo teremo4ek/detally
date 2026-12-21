@@ -97,7 +97,7 @@ The live check `live_ocr_real_photos_parse`:
 - [ ] 2. The thirteen samples, committed by the user: `git add tests/fixtures/check10.png tests/fixtures/check11.jpg tests/fixtures/check12.jpg tests/fixtures/check13.jpg tests/fixtures/check14.jpeg tests/fixtures/check15.jpg tests/fixtures/check16.jpeg tests/fixtures/check17.jpg tests/fixtures/check18.png tests/fixtures/content_*.jpg`.
 - [x] 3. Stage A, rules 1–5: `check10` and `check16` import. Rules 3 and 4 went to stage B, where the sample that needs them is.
 - [x] 4. Stage B, rules 3–8: `check12` imports, and the tails of item lines. `check13` now reads its items and is refused by `no unique id`, the true reason for a receipt of 2017.
-- [ ] 5. Stage C, rules 11–13: names and blocks.
+- [x] 5. Stage C, rules 11–13: names and blocks. The error of a block without a price now carries the block's lines with single spaces.
 - [ ] 6. Stage D, rules 9, 10, 14: discounts and payment.
 - [ ] 7. The live check: `KNOWN_REFUSALS`, `content_*`.
 - [ ] 8. `CLAUDE.md` (Gotchas, New Receipt Layout, and the line about fixtures in Testing) and `README.md` (the Receipts section, the test counts).
