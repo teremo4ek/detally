@@ -398,12 +398,13 @@ pub fn parse_receipt(text: &str) -> AppResult<ParsedReceipt> {
         .iter()
         .filter_map(|line| parse_discount_line(line))
         .sum();
-    if bottom_discount != Decimal::ZERO && sum + bottom_discount == total {
-        if let Some(last) = items.last_mut() {
-            last.discount += bottom_discount;
-            last.total += bottom_discount;
-            sum = total;
-        }
+    if bottom_discount != Decimal::ZERO
+        && sum + bottom_discount == total
+        && let Some(last) = items.last_mut()
+    {
+        last.discount += bottom_discount;
+        last.total += bottom_discount;
+        sum = total;
     }
     if sum != total {
         if let Some(item) = unpriced {
@@ -3281,6 +3282,21 @@ N док. 00006
     // a non-fiscal slip: the paper carries neither УИ nor a QR code
     const EXPECTED_REFUSALS: [&str; 1] = ["check8.HEIC"];
 
+    // public samples the parser must keep refusing: OCR lost a row or a digit that no
+    // store-neutral rule may repair, or the receipt is of another country
+    const KNOWN_REFUSALS: [&str; 10] = [
+        "check11.jpg",
+        "check13.jpg",
+        "check14.jpeg",
+        "check15.jpg",
+        "check17.jpg",
+        "check18.png",
+        "content_almi.jpg",
+        "content_feroniya.jpg",
+        "content_grin.jpg",
+        "content_santa.jpg",
+    ];
+
     #[test]
     #[ignore = "needs the built detally-ocr engine (macOS) and the gitignored real photos"]
     fn live_ocr_real_photos_parse() {
@@ -3299,13 +3315,14 @@ N док. 00006
             }
             let name = path.file_name().unwrap().to_string_lossy();
             let refusal_expected = EXPECTED_REFUSALS.contains(&name.as_ref());
+            let known_refusal = KNOWN_REFUSALS.contains(&name.as_ref());
             let parsed = extract_image_text(&bytes)
                 .map_err(|e| e.to_string())
                 .and_then(|text| {
                     parse_receipt(&text).map_err(|e| format!("{e}\n{}", numbered_lines(&text)))
                 });
             match parsed {
-                Ok(receipt) if refusal_expected => failures.push(format!(
+                Ok(receipt) if refusal_expected || known_refusal => failures.push(format!(
                     "{name}: expected a refusal, parsed {} items with total {}",
                     receipt.items.len(),
                     receipt.total
@@ -3318,6 +3335,10 @@ N док. 00006
                     receipt.fiscal_id
                 ),
                 Err(reason) if refusal_expected && reason.contains("no unique id") => println!(
+                    "{name}: refused as expected ({})",
+                    reason.lines().next().unwrap_or_default()
+                ),
+                Err(reason) if known_refusal => println!(
                     "{name}: refused as expected ({})",
                     reason.lines().next().unwrap_or_default()
                 ),
@@ -3336,9 +3357,12 @@ N док. 00006
     }
 
     fn is_real_photo_name(name: &OsStr) -> bool {
-        name.to_str()
-            .and_then(|name| name.strip_prefix("check"))
+        let Some(name) = name.to_str() else {
+            return false;
+        };
+        name.strip_prefix("check")
             .and_then(|rest| rest.split('.').next())
             .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+            || name.starts_with("content_")
     }
 }

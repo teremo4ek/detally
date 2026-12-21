@@ -99,7 +99,7 @@ The live check `live_ocr_real_photos_parse`:
 - [x] 4. Stage B, rules 3–8: `check12` imports, and the tails of item lines. `check13` now reads its items and is refused by `no unique id`, the true reason for a receipt of 2017.
 - [x] 5. Stage C, rules 11–13: names and blocks. The error of a block without a price now carries the block's lines with single spaces.
 - [x] 6. Stage D, rules 9, 10, 14: discounts and payment.
-- [ ] 7. The live check: `KNOWN_REFUSALS`, `content_*`.
+- [x] 7. The live check: `KNOWN_REFUSALS`, `content_*`.
 - [ ] 8. `CLAUDE.md` (Gotchas, New Receipt Layout, and the line about fixtures in Testing) and `README.md` (the Receipts section, the test counts).
 - [ ] 9. Move this plan to `docs/plans/completed/`, open the PR.
 
