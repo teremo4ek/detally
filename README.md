@@ -8,6 +8,23 @@ The name blends **detail** and **tally**: a detailed tally of your spending.
 
 Personal spending control with maximum detail. CSV exports from [Monefy](https://www.monefy.com) provide the transactions, store receipts add line items to matching expenses, and everything is analyzed by category, account, and time, with USD conversion built in — through the web UI, the interactive CLI, and JSON endpoints.
 
+## What works where
+
+- **Everyone** — Monefy CSV import in any currency, expenses, and totals in the web UI; analytics by category, account, and timeline in the CLI and the JSON API.
+- **Belarus** — BYN expenses get a USD amount at the official NBRB rate; store receipts in BYN are parsed into line items and matched to expenses.
+- **Photos** — they need the OCR engine, macOS only for now; the CLI and the API accept them, the web UI does not yet.
+- **Receipts without a `УИ` or QR code** — non-fiscal slips, receipts of other countries — are refused.
+
+## Screenshots
+
+The expense list filtered by date, with USD totals:
+
+![Web UI: the expense list filtered by date, with USD totals](docs/screenshots/web-expenses.png)
+
+A transaction with the line items of its receipt:
+
+![Web UI: transaction details with the receipt line items](docs/screenshots/web-receipt-items.png)
+
 ## Tech Stack
 
 - **Framework:** axum 0.8
@@ -266,6 +283,40 @@ items top 5 find молоко                 ranking of the products whose name
 items from 2026-12-01 to 2026-12-31     the same for an explicit date range
 ```
 
+The same data as in the screenshots, through the CLI:
+
+```text
+detally> items
+Receipts for all dates
+
+2026-11-02  1 receipt  11.51 BYN
+     11.51 BYN  Payment card  Euroopt  Food
+        1.16 BYN x 1.072      1.24 BYN  Яблоко РБ 1кг
+        2.99 BYN x 1          2.99 BYN  Риет-салат "САМОЕ ВРЕМЯ"(ветч/сыр)140г
+        3.99 BYN x 1          3.99 BYN  Хлопья "ГЕРКУЛЕС"(овс.,монастыр.) 500г
+        3.29 BYN x 1          3.29 BYN  Мак.изд. "BONERO" (спагетти) 400г
+
+1 receipt, 4 items, 11.51 BYN
+
+detally> stats
+(1 expense excluded, no USD amount)
+
+Total income        281.06 USD
+Total expense       203.66 USD
+Net                  77.40 USD
+
+Category                  Amount    Share
+Food                  117.73 USD   57.81%
+Gifts                  27.67 USD   13.59%
+Communications         11.57 USD    5.68%
+Entertainment          11.25 USD    5.52%
+Toiletry                9.72 USD    4.77%
+House                   9.32 USD    4.58%
+Eating out              9.10 USD    4.47%
+Transport               3.74 USD    1.84%
+Bills                   3.56 USD    1.75%
+```
+
 ## Project Structure
 
 ```
@@ -296,7 +347,7 @@ static/
 ├── index.html              # web UI, embedded into the binary
 ├── app.js
 ├── style.css
-└── icons/                  # logos (DetallyLogo.png, DetallyLogo_white.png)
+└── icons/                  # logos (DetallyLogo.png, DetallyLogo_white.png) and the social preview (DetallyLogo_social.png)
 
 migrations/
 └── 0001_init.sql           # schema
@@ -319,6 +370,9 @@ tests/
 ├── fixtures/multiline_qr.png         # QR code for the synthetic receipt's fiscal id
 ├── fixtures/multiline_photo.png      # multiline_receipt.txt rendered with its QR code
 └── fixtures/check10–check18, content_*.jpg  # public sample receipt photos (open sources) for the live OCR check
+
+docs/
+└── screenshots/            # web UI screenshots used in this README
 
 tools/
 └── detally-ocr/main.swift      # OCR engine for receipt photos (macOS Vision)
@@ -344,3 +398,7 @@ cargo test -- --test-threads=1          # sequential (useful for shared state)
 - **Connection pool** — `sqlx::SqlitePool` in `AppState`; concurrent SQLite writers serialized by the pool and busy timeout
 - **Separation of concerns** — handlers (HTTP layer), services (business logic), models (data types)
 - **Exact money** — `rust_decimal::Decimal` end-to-end, serialized as JSON strings
+
+## License
+
+Released under the [MIT License](LICENSE).
