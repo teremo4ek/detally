@@ -6,7 +6,7 @@
 
 The name blends **detail** and **tally**: a detailed tally of your spending.
 
-Personal spending control with maximum detail. CSV exports from [Monefy](https://www.monefy.com) provide the transactions, store receipts add line items to matching expenses, and everything is analyzed by category, account, and time, with USD conversion built in — through the web UI, the interactive CLI, and JSON endpoints.
+Personal spending control with maximum detail. CSV exports from [Monefy](https://www.monefy.com) provide the transactions, and store receipts add line items to matching expenses. Everything is analyzed by category, account, and time, with USD conversion built in. Use it through the web UI, the interactive CLI, or the JSON API.
 
 ## What works where
 
@@ -27,30 +27,26 @@ A transaction with the line items of its receipt:
 
 ## Tech Stack
 
-- **Framework:** axum 0.8
-- **Async runtime:** tokio
-- **Authentication:** JWT (jsonwebtoken) + Argon2 password hashing
-- **CSV parsing:** csv + chrono
-- **Money:** rust_decimal — exact decimal amounts, no floating-point drift
-- **Validation:** validator
-- **Error handling:** thiserror + unified `AppError` with `IntoResponse`
-- **Logging:** tracing + tracing-subscriber
-- **Configuration:** dotenvy
-- **Storage:** SQLite via sqlx 0.8 (runtime queries, embedded migrations)
-- **Receipt photos:** an OCR engine in `tools/detally-ocr/` (macOS Vision, Swift) run as an external process behind a neutral contract — no Rust dependency
+- **Web server:** axum 0.8 with tokio
+- **Storage:** SQLite via sqlx 0.8
+- **Money:** rust_decimal, so amounts stay exact
+- **Sign-in:** JWT with Argon2 password hashing
+- **Receipt photos:** an OCR engine in `tools/detally-ocr/` (Swift, macOS Vision), run as a separate program
 
 ## Endpoints
 
 ### Public
 
-| Method | Path                 | Description             |
-| ------ | -------------------- | ----------------------- |
-| `GET`  | `/health`            | Health check            |
-| `POST` | `/api/auth/login`    | Login and get JWT token |
+| Method | Path              | Description             |
+| ------ | ----------------- | ----------------------- |
+| `GET`  | `/health`         | Health check            |
+| `POST` | `/api/auth/login` | Login and get JWT token |
 
 There is no registration endpoint: accounts are created in the CLI (see [CLI Mode](#cli-mode)).
 
-### Protected (require `Authorization: Bearer <token>`)
+### Protected
+
+All of these need `Authorization: Bearer <token>`.
 
 | Method   | Path                         | Description                                                 |
 | -------- | ---------------------------- | ----------------------------------------------------------- |
@@ -61,46 +57,33 @@ There is no registration endpoint: accounts are created in the CLI (see [CLI Mod
 | `DELETE` | `/api/expenses/{id}`         | Delete an expense                                           |
 | `GET`    | `/api/expenses/{id}/receipt` | Receipt line items attached to an expense                   |
 | `GET`    | `/api/receipts/pending`      | Receipts stored but not yet matched to an expense           |
+| `GET`    | `/api/analytics/summary`     | Total income, expenses, and net                             |
+| `GET`    | `/api/analytics/by-category` | Breakdown by expense category                               |
+| `GET`    | `/api/analytics/by-account`  | Breakdown by account (Cash / Payment card)                  |
+| `GET`    | `/api/analytics/timeline`    | Daily, weekly, monthly, or yearly timeline                  |
 
-### Analytics (require `Authorization: Bearer <token>`)
+Query parameters:
 
-| Method | Path                         | Description                                |
-| ------ | ---------------------------- | ------------------------------------------ |
-| `GET`  | `/api/analytics/summary`     | Total income, expenses, and net            |
-| `GET`  | `/api/analytics/by-category` | Breakdown by expense category              |
-| `GET`  | `/api/analytics/by-account`  | Breakdown by account (Cash / Payment card) |
-| `GET`  | `/api/analytics/timeline`    | Daily, weekly, monthly, or yearly timeline |
+- `from`, `to` — dates in `YYYY-MM-DD`
+- `description` — case-insensitive search (expenses list and analytics)
+- `category`, `account` — expenses list only; `account` is `Cash` or `Payment card`
+- `page`, `per_page` — expenses list only; the defaults are 1 and 50, `per_page` is 100 at most
+- `group_by` — timeline only: `day` (default), `week`, `month`, or `year`; an unknown value returns 400
 
-Query parameters for analytics: `from`, `to` (dates in `YYYY-MM-DD` format), `description` (case-insensitive substring search), `group_by` (timeline only: `day`, `week`, `month`, or `year`; defaults to `day`, unknown values return 400).
+`summary` totals are in USD and skip expenses that have no USD amount yet. The other analytics endpoints use the expenses' original currency.
 
-`summary` totals are in USD and skip expenses that have no USD amount yet; `by-category`, `by-account`, and `timeline` use the expenses' original currency.
-
-Query parameters for expenses list: `from`, `to` (dates in `YYYY-MM-DD` format), `category`, `account` (exact match: `Cash` or `Payment card`), `description` (case-insensitive substring search), `page` (default 1), `per_page` (default 50, max 100).
-
-## Money in JSON
-
-Amounts are stored and aggregated with `rust_decimal` (exact decimal arithmetic). All amounts are positive; the `kind` field (`expense` or `income`) tells the direction. Money fields in JSON responses are strings, preserving exactness:
-
-```json
-{
-  "total_income": "280.90",
-  "total_expense": "199.47",
-  "net": "81.43"
-}
-```
-
-This is the `GET /api/analytics/summary` response; its totals are in USD (see [USD Conversion](#usd-conversion)).
+Money fields in JSON responses are strings, so amounts stay exact (`"199.47"`). All amounts are positive; the `kind` field (`expense` or `income`) shows the direction.
 
 ## Quick Start
 
 ```sh
-# Configure environment (set DATABASE_URL to a path outside the repo)
+# Set up the environment: copy the sample and point DATABASE_URL to a path outside the repo
 cp .env.sample .env
 
 # Build and run the web server
 cargo run
 
-# Run the interactive CLI (no server required)
+# Run the interactive CLI (no server needed)
 cargo run -- cli
 
 # Run tests
@@ -110,7 +93,7 @@ cargo test
 cargo clippy
 ```
 
-The web UI is served at `http://localhost:3000` (`PORT` in `.env`). Accounts are registered in the CLI (`cargo run -- cli`, pick `Register`); the web UI only signs in existing users. In the browser you can upload a CSV or a receipt (file or URL), filter by date, search descriptions, and open a transaction to see its receipt items, edit it, or delete it.
+The web UI is at `http://localhost:3000` (`PORT` in `.env`). Register an account in the CLI (`cargo run -- cli`, pick `Register`); the web UI only signs in existing users. In the browser you can upload a CSV or a receipt (file or URL), filter by date, search descriptions, and open a transaction to see its receipt items, edit it, or delete it.
 
 ## CSV Format
 
@@ -122,156 +105,92 @@ date,account,category,amount,currency,converted amount,currency,description
 4/22/2026,Cash,Deposits,100,BYN,100,BYN,
 ```
 
-- Date format: `M/D/YYYY`
-- Negative `amount` = expense, positive = income (import normalizes rows to a positive `amount` plus a `kind` of `expense` or `income`)
-- Categories: any non-empty category from the export is accepted (Monefy defaults and custom ones, e.g. "Eating out")
-- Supported accounts: Cash, Payment card
-- Rows already stored (same date, account, category, amount, kind, and currency) are skipped and counted in `duplicates`, so the same export can be uploaded again safely
+- Dates are in `M/D/YYYY` format.
+- A negative `amount` is an expense, a positive one is income.
+- Any non-empty category is accepted, including custom ones.
+- Accounts: `Cash` and `Payment card`.
+- A row that is already stored is skipped and counted in `duplicates`, so the same file can be uploaded again safely. A row counts as stored when its date, account, category, amount, kind, and currency all match.
 
-CSV upload response (`201 Created`):
-
-```json
-{
-  "imported": 12,
-  "duplicates": 0,
-  "receipts_attached": 1,
-  "converted": 12,
-  "skipped": 0
-}
-```
-
-`receipts_attached` is the number of pending receipts matched by this import (see [Receipts](#receipts)); `converted` and `skipped` come from the [USD Conversion](#usd-conversion) step.
+The response counts `imported` and `duplicates`. It also has `receipts_attached`, `converted`, and `skipped` (see [Receipts](#receipts) and [USD Conversion](#usd-conversion)).
 
 ## Receipts
 
-`upload` also accepts store receipts (Euroopt PDF, Соседи HTML, and photos of fiscal receipts) as PDF files, HTML pages, or photos, sent as a file or fetched from a URL (`POST /api/receipts/url`, CLI `upload <url>` — `http`/`https` only, 2 MiB max, private-network addresses rejected). PDFs need a text layer (no OCR) and `pdftotext` from poppler on `PATH`.
+`upload` also accepts store receipts as PDF, HTML, or photos (JPEG, PNG, HEIC, WebP), as a file or from a URL (`POST /api/receipts/url`, CLI `upload <url>`). A URL must use `http` or `https`. The content is 2 MiB at most, and private-network addresses are rejected.
 
-Photos (JPEG, PNG, HEIC, WebP) are read by an OCR engine that lives in the project folder: nothing is installed system-wide and nothing is looked up on `PATH`. Build it once on macOS (needs Xcode or its command line tools):
+PDFs need a text layer and `pdftotext` from poppler on `PATH`.
+
+Photos are read by an OCR engine that lives in the project folder, so nothing is installed system-wide. Build it once on macOS (needs Xcode or its command line tools):
 
 ```sh
 swiftc -O tools/detally-ocr/main.swift -o tools/detally-ocr/detally-ocr
 ```
-Receipts **never create or modify transactions** — the CSV stays the single source of truth for balances and analytics. A receipt _enriches_ an existing expense:
 
-1. The parser extracts the date, total, account (card vs cash), the unique fiscal id (from the receipt's QR code when decoded, otherwise the printed `УИ`), and every line item (code, name, unit price, quantity, discount, line total); the items sum is cross-checked against the receipt total.
-2. The receipt is matched against the user's expenses by date (`kind = expense`, currency `BYN`, no receipt attached yet): an exact `amount == total` match wins (first in insertion order), otherwise the closest free expense within 1 BYN attaches (minimal delta, earliest on ties).
-3. On a match, the receipt is linked to that expense together with its line items (`GET /api/expenses/{id}/receipt` returns them).
-4. No match → the receipt is stored as **pending** with a clear warning (`GET /api/receipts/pending`, CLI `receipts`); every later CSV import retries matching and reports `receipts_attached` (exact matches for all pending receipts are tried before any tolerance match).
-5. Re-uploading a receipt with the same `УИ` is reported as a duplicate; if the stored copy is still pending, the re-upload retries matching it against a free expense.
-6. Deleting an expense reverts its receipt to pending (`ON DELETE SET NULL`), so it re-attaches when the CSV row reappears.
+Receipts **never create or modify transactions**. The CSV stays the single source of truth for balances and analytics. A receipt only adds line items to an existing expense:
 
-Receipt upload response (`201 Created`):
+1. The parser reads the date, total, payment type (card or cash), fiscal id (from the QR code, or the printed `УИ`), and every line item. The items must add up to the total, or the receipt is rejected.
+2. The receipt is matched to an expense of the same day, in BYN, that has no receipt yet. An exact amount match wins. Otherwise the closest expense within 1 BYN is used.
+3. With a match, the line items are linked to that expense (`GET /api/expenses/{id}/receipt`). Without one, the receipt is stored as **pending** (`GET /api/receipts/pending`, CLI `receipts`), and every later CSV import tries to match it again.
+4. The same receipt uploaded again is a **duplicate**. When an expense is deleted, its receipt goes back to pending.
 
-```json
-{
-  "status": "attached",
-  "date": "2026-11-02",
-  "total": "11.51",
-  "currency": "BYN",
-  "item_count": 4,
-  "expense_id": "0b0e8b4e-…",
-  "converted": 0,
-  "skipped": 0
-}
-```
-
-`status` is `attached`, `pending`, or `duplicate`.
+The response `status` is `attached`, `pending`, or `duplicate`.
 
 ## USD Conversion
 
-Every expense carries a USD amount in `amount_usd`, filled in on every upload, edit, and `summary` request:
+Every expense has a USD amount in `amount_usd`. It is filled in on every upload, edit, and `summary` request:
 
-- USD expenses copy `amount` into `amount_usd`.
-- BYN expenses are converted with the official [NBRB](https://www.nbrb.by/apihelp/exrates) rate for the expense date (rates are cached in the database).
-- Expenses in other currencies keep `amount_usd` empty.
-- Conversion is best-effort: when the NBRB rate can't be fetched, a BYN expense stays unconverted — counted in `skipped` — and is retried on the next upload.
+- USD expenses: `amount_usd` is a copy of `amount`.
+- BYN expenses: converted at the official [NBRB](https://www.nbrb.by/apihelp/exrates) rate for the expense date. Rates are cached in the database.
+- Other currencies: `amount_usd` stays empty.
 
-Analytics `summary` and CLI `stats` (USD by default) leave unconverted expenses out of their sums.
+When the NBRB rate can't be fetched, the expense is counted in `skipped` and tried again on the next upload. Analytics `summary` and CLI `stats` (USD by default) leave expenses without a USD amount out of their sums.
 
 ## Example Usage
 
 ```bash
-# Register (CLI only): `cargo run -- cli` and pick "Register"
 # Login
 curl -X POST http://localhost:3000/api/auth/login \
   -H "Content-Type: application/json" \
   -d '{"email": "user@example.com", "password": "password123"}'
 
-# Upload CSV
+# Upload a Monefy CSV, a receipt PDF or HTML page, or a receipt photo: same endpoint
 curl -X POST http://localhost:3000/api/expenses/upload \
   -H "Authorization: Bearer <token>" \
   -F "file=@monefy.csv"
 
-# Upload a receipt (PDF or HTML) — same endpoint
-curl -X POST http://localhost:3000/api/expenses/upload \
-  -H "Authorization: Bearer <token>" \
-  -F "file=@receipt.pdf"
-
-# Upload a receipt photo — same endpoint
-curl -X POST http://localhost:3000/api/expenses/upload \
-  -H "Authorization: Bearer <token>" \
-  -F "file=@receipt.jpg"
-
-# Import a receipt from a URL
-curl -X POST http://localhost:3000/api/receipts/url \
-  -H "Authorization: Bearer <token>" \
-  -H "Content-Type: application/json" \
-  -d '{"url": "<url>"}'
-
-# List expenses, search by description
-curl "http://localhost:3000/api/expenses?description=groceries" \
-  -H "Authorization: Bearer <token>"
-
-# Edit an expense
-curl -X PUT http://localhost:3000/api/expenses/<id> \
-  -H "Authorization: Bearer <token>" \
-  -H "Content-Type: application/json" \
-  -d '{"date": "2026-04-22", "account": "cash", "category": "Food", "amount": "17.26", "kind": "expense", "currency": "BYN", "description": "Groceries"}'
-
-# Get summary
+# Get the summary
 curl http://localhost:3000/api/analytics/summary \
-  -H "Authorization: Bearer <token>"
-
-# Get breakdown by category
-curl http://localhost:3000/api/analytics/by-category?from=2026-04-01&to=2026-04-30 \
-  -H "Authorization: Bearer <token>"
-
-# Get daily timeline
-curl http://localhost:3000/api/analytics/timeline?group_by=day \
   -H "Authorization: Bearer <token>"
 ```
 
 ## CLI Mode
 
-An interactive console session with the same data pipeline, no web server required:
+An interactive console session with the same data, no web server needed:
 
 ```sh
 cargo run -- cli
 ```
 
-On start, pick `Login` or `Register` — registration is CLI-only.
+On start, pick `Login` or `Register`. Registration is CLI-only.
 
-| Command                                | Description                                                               |
-| -------------------------------------- | ------------------------------------------------------------------------- |
-| `upload <path\|url>`                    | Import a Monefy CSV or a receipt (PDF or HTML file, photo, or URL)        |
-| `stats`                                | Overview: summary + category breakdown                                    |
-| `stats summary / category / account`   | Single view                                                               |
-| `stats timeline [day\|week\|month\|year]` | Spending over time (defaults to month)                                    |
-| `native`                               | Stats modifier: original-currency sums; mixed currencies fall back to USD |
-| `items`                                | Receipt items by day and receipt (BYN)                                    |
-| `items top [N]`                        | Top products by amount spent (default 10)                                 |
-| `items find <text>`                    | Receipt lines whose name contains the text; the text is the rest of the line |
-| `receipts`                             | Show pending receipts (waiting for a matching CSV import)                 |
-| `unconverted`                          | Show expenses still missing a USD amount                                  |
-| `day\|week\|month\|year [last]`        | Optional period for `stats` and `items` instead of dates: current or previous day, week (Mon–Sun), month or year |
-| `from <date>` / `to <date>`            | Optional date filters for `stats` and `items` (YYYY-MM-DD)                |
-| `help` / `exit` / `quit`               | Usage / quit                                                              |
+| Command                                    | Description                                                                                              |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `upload <path\|url>`                       | Import a Monefy CSV or a receipt (PDF or HTML file, photo, or URL)                                       |
+| `stats`                                    | Overview: summary and category breakdown                                                                 |
+| `stats summary / category / account`       | One of these views                                                                                       |
+| `stats timeline [day\|week\|month\|year]`  | Spending over time (default: month)                                                                      |
+| `native`                                   | Modifier for `stats`: sums in the original currency; mixed currencies fall back to USD                   |
+| `items`                                    | Receipt items by day and receipt (BYN)                                                                   |
+| `items top [N]`                            | Top products by amount spent (default 10)                                                                |
+| `items find <text>`                        | Receipt lines whose name contains the text                                                               |
+| `receipts`                                 | Pending receipts, waiting for a matching CSV import                                                      |
+| `unconverted`                              | Expenses still missing a USD amount                                                                      |
+| `day\|week\|month\|year [last]`            | Period for `stats` and `items` instead of dates: the current or the previous day, week (Mon–Sun), month, or year |
+| `from <date>` / `to <date>`                | Date filters for `stats` and `items` (`YYYY-MM-DD`)                                                      |
+| `help` / `exit` / `quit`                   | Show usage, quit                                                                                         |
 
-Data persists in the SQLite database across runs: the CLI loads `.env` and requires `DATABASE_URL` exactly like the server; no HTTP listener is started.
+The CLI uses the same `.env` and `DATABASE_URL` as the server. The data stays in the SQLite database between runs, and no web server is started.
 
-Stats amounts are in USD by default; expenses still missing a USD amount are left out of the sums and counted in a caption.
-
-`items` amounts are always in BYN. Both attached and pending receipts (not yet matched to a CSV row) are listed; pending ones are marked `pending`. A period or a single `YYYY-MM-DD` date cannot be combined with `from`/`to`, and `find` takes the rest of the line:
+`stats` shows USD by default and leaves out expenses that have no USD amount yet; a caption says how many. `items` is always in BYN. It lists attached and pending receipts, and pending ones are marked `pending`. A period or a single date cannot be combined with `from`/`to`:
 
 ```text
 items                                   every receipt item, grouped by day and receipt
@@ -318,83 +237,27 @@ Bills                   3.56 USD    1.75%
 
 ```
 src/
-├── lib.rs                  # library root (used by integration tests)
-├── main.rs                 # dispatch: no args → server, "cli" → console mode
-├── common/                 # shared between web and CLI
-│   ├── config.rs           # environment configuration
-│   ├── db.rs               # SQLite pool + migrations
-│   ├── debug_setup.rs      # debug-only user seeding and token banner
-│   ├── error.rs            # unified error type
-│   ├── state.rs            # shared application state
-│   ├── models/             # User, Expense, Receipt, DTOs
-│   ├── services/           # auth, CSV import, receipts, analytics, USD conversion
-│   └── helpers/            # NBRB exchange rates, URL fetching
-├── web/
-│   ├── routes.rs           # route definitions
-│   ├── handlers/           # auth, expenses, receipts, analytics
-│   └── middleware/auth.rs  # JWT extractor
-└── cli/
-    ├── session.rs          # interactive loop (login/register menu, commands)
-    ├── commands.rs         # command parsing and execution
-    ├── line_io.rs          # LineIo trait: plain stdio or a rustyline editor
-    ├── style.rs            # terminal colors
-    └── views.rs            # text table rendering
+├── main.rs           # entry point: starts the server, or the CLI with the `cli` argument
+├── common/           # shared by the server and the CLI: config, database, models, services
+├── web/              # routes, handlers, and the auth middleware
+└── cli/              # the interactive session: commands, line editor, colors, views
 
-static/
-├── index.html              # web UI, embedded into the binary
-├── app.js
-├── style.css
-└── icons/                  # logos (DetallyLogo.png, DetallyLogo_white.png) and the social preview (DetallyLogo_social.png)
-
-migrations/
-└── 0001_init.sql           # schema
-
-tests/
-├── common/mod.rs               # test helpers
-├── auth_tests.rs               # authentication tests
-├── expenses_tests.rs           # expenses + receipt upload tests
-├── analytics_tests.rs          # analytics tests
-├── cli_tests.rs                # CLI integration tests (spawn the binary)
-├── fixtures/monefy.csv         # sample CSV for tests
-├── fixtures/receipt_match.csv  # one-row CSV matching check.pdf by date + total
-├── fixtures/check.pdf          # Euroopt receipt for tests
-├── fixtures/check2.pdf         # Euroopt receipt with per-item discounts
-├── fixtures/check3.html        # Соседи receipt for tests
-├── fixtures/check4.html        # Соседи receipt with a discount line
-├── fixtures/check_photo.png    # check.pdf text rendered as an image, for the OCR tests
-├── fixtures/check_photo_rotated.jpg  # the same image stored sideways, EXIF orientation 6
-├── fixtures/multiline_receipt.txt    # synthetic wrapped-name / coded-price receipt text
-├── fixtures/multiline_qr.png         # QR code for the synthetic receipt's fiscal id
-├── fixtures/multiline_photo.png      # multiline_receipt.txt rendered with its QR code
-└── fixtures/check10–check18, content_*.jpg  # public sample receipt photos (open sources) for the live OCR check
-
-docs/
-└── screenshots/            # web UI screenshots used in this README
-
-tools/
-└── detally-ocr/main.swift      # OCR engine for receipt photos (macOS Vision)
+static/               # web UI (HTML, JS, CSS), built into the binary
+migrations/           # SQLite schema migrations
+tests/                # integration tests and fixtures
+tools/detally-ocr/    # OCR engine for receipt photos (Swift, macOS Vision)
+docs/                 # plans and screenshots
 ```
 
 ## Testing
 
-- **285 unit tests** — CSV and receipt parsing, receipt matching, analytics calculations, JWT generation/validation, password hashing, NBRB rate parsing, receipt photo sniffing and routing, CLI commands/session. Nine more are live checks kept behind `#[ignore]` (see below)
-- **62 integration tests** — 40 web flows via `tower::ServiceExt::oneshot`, 22 CLI flows by spawning the real binary (including data persistence across runs). Two more live OCR flows are kept behind `#[ignore]`
+Tests run offline and need no OCR engine. The CLI tests start the real program.
 
 ```sh
-cargo test                              # run all tests (offline, no OCR engine needed)
-cargo test --lib nbrb -- --ignored      # live NBRB API check (needs network)
-cargo test ocr -- --ignored             # live OCR check (needs the built engine, macOS)
-cargo test ocr -- --ignored --nocapture # include printed summary for local real photos
-cargo test -- --test-threads=1          # sequential (useful for shared state)
+cargo test                          # all tests
+cargo test --lib nbrb -- --ignored  # live NBRB API check (needs network)
+cargo test ocr -- --ignored         # live OCR check (needs the built engine, macOS)
 ```
-
-## Key Patterns
-
-- **Custom extractor** — `AuthUser` implements `FromRequestParts<AppState>` to extract user from JWT
-- **Unified error handling** — `AppError` enum with `impl IntoResponse` for consistent JSON error responses
-- **Connection pool** — `sqlx::SqlitePool` in `AppState`; concurrent SQLite writers serialized by the pool and busy timeout
-- **Separation of concerns** — handlers (HTTP layer), services (business logic), models (data types)
-- **Exact money** — `rust_decimal::Decimal` end-to-end, serialized as JSON strings
 
 ## License
 

@@ -1,109 +1,114 @@
 # CLAUDE.md
 
-Guidance for Claude Code: only what the code and `README.md` don't already say — hidden constraints, traps, conventions. Endpoints, CLI usage, CSV format, receipt matching, and USD conversion are documented in `README.md` and are not repeated here.
+Rules for Claude Code. Only what the code and `README.md` don't say. Endpoints, CLI usage, CSV format, receipt matching, and USD conversion are in `README.md`.
 
 # Build & Test
 
-- Build: `cargo build`; lint: `cargo clippy`; test all: `cargo test`
-- Narrow a run: unit only `--lib`, integration only `--tests`, one file `--test <file>`, one test by substring `cargo test <name>`
-- Run server: `cargo run`; run CLI: `cargo run -- cli`
-- OCR engine for receipt photos (macOS, optional): `swiftc -O tools/detally-ocr/main.swift -o tools/detally-ocr/detally-ocr` — only `live_ocr_*` tests and photo uploads need it
-
-Always run `cargo clippy` and `cargo test` before reporting work as done.
+- Build: `cargo build`. Lint: `cargo clippy`. Tests: `cargo test`.
+- Narrow a test run: `--lib` for unit tests, `--tests` for integration tests, `--test <file>` for one file, `cargo test <name>` for one test.
+- The OCR engine for receipt photos is optional and macOS only: `swiftc -O tools/detally-ocr/main.swift -o tools/detally-ocr/detally-ocr`. Only photo uploads and the `live_ocr_*` tests need it.
+- Always run `cargo clippy` and `cargo test` before reporting work as done.
 
 # Workflow
 
-- One GitHub issue per task (English), created first; then a `feature/<issue#>-<slug>` branch off `main` and a PR. Docs-only tweaks may go straight to `main` when asked
-- Commit messages in English, imperative mood
-- Plans live in `docs/plans/` and design docs in `docs/superpowers/specs/`; both are committed
-- A plan counts as closed once its PR is opened: by then it must already be in `docs/plans/completed/` (move it on the branch before opening the PR), and it stays there. A branch that reaches `main` without a PR closes its plan the same way
-- Before the move, bring the plan's checkboxes up to date: `[x]` for every step done, a short reason on the ones skipped
+- Start every task with a GitHub issue, in English. Then work on a `feature/<issue#>-<slug>` branch off `main` and open a PR. A docs-only tweak may go straight to `main` when asked.
+- Commit messages are in English, imperative mood.
+- Plans live in `docs/plans/`, design docs in `docs/superpowers/specs/`. Both are committed.
+- A plan is closed when its PR is opened, or when its branch reaches `main` without a PR. Before that, move it to `docs/plans/completed/` and bring its checkboxes up to date: `[x]` for every step done, a short reason on the ones skipped. It stays there for good.
 
 # Code Style
 
-- No comments unless the WHY is non-obvious (hidden constraint, workaround, surprising behavior)
-- No docstrings or multi-line comment blocks
-- No backwards-compatibility shims or unused code — delete it; no `_`-prefixed "just in case" variables
-- No `#[allow(dead_code)]` in `src/`; the only sanctioned use is shared helpers in `tests/common/mod.rs`, which each test crate includes but doesn't fully use
-- Prefer early return / `?` operator over nesting
+- No comments unless the reason for the code is not obvious.
+- No docstrings and no multi-line comment blocks.
+- No backwards-compatibility shims and no unused code: delete them. No `_`-prefixed "just in case" variables.
+- No `#[allow(dead_code)]` in `src/`. The one exception is shared helpers in `tests/common/mod.rs`.
+- Prefer an early return or `?` over nesting.
 
 # Database
 
-- Production holds real user data. Never delete, wipe, or recreate an application database
-- Every schema change is a new numbered file in `migrations/`, written to be safe on a populated database — nothing destructive unless explicitly asked
-- Never edit an existing migration: sqlx checksums applied migrations and the app refuses to start on a mismatch. Migrations are embedded at compile time (a rebuild picks up new files) and run at startup of both the server and the CLI, so pointing any build at a database migrates it
+- Production holds real user data. Never delete, wipe, or recreate an application database.
+- Every schema change is a new numbered file in `migrations/`, safe on a database that already has data. Nothing destructive unless explicitly asked.
+- Never edit an existing migration. sqlx checks the checksum of applied migrations, and the app refuses to start when it changed.
+- Migrations are built into the binary and run when the server or the CLI starts. Any build pointed at a database migrates it.
 
 # Architecture
 
-- Errors go through `AppError` (`src/common/error.rs`): add new variants there, never return raw library errors from handlers
-- Registration is CLI-only by design — a 404-guard test pins the absence of a web register endpoint
-- Every import (web upload, URL import, CLI `upload`) goes through `expense_service::import_bytes`, which sniffs content in a fixed order: `%PDF-`, then image magic (JPEG, PNG, HEIC, WebP), then HTML, else Monefy CSV. Keep it dependency-free: PDF text comes from external `pdftotext`, HTML `<pre>` extraction is hand-rolled, photo text from the OCR engine. All three end in `receipt_service::import_receipt_text`
-- Receipt photos are read by the OCR engine at `tools/detally-ocr/detally-ocr` (Swift + macOS Vision). Project tooling stays inside the project folder: no system installs, nothing on `PATH` — the path is baked at build time from `CARGO_MANIFEST_DIR` (`OCR_PROGRAM`); `pdftotext` is the pre-existing exception, not a template. The engine contract is neutral (image on stdin, text lines on stdout followed by one `QR <payload>` line per single-line decoded QR code, failure = non-zero exit + stderr), so another OS drops its own executable at the same path — keep platform-specific code out of Rust. The engine must read stdin to EOF before writing more than a pipe buffer: `run_text_extractor` sends the whole input first and drains stdout/stderr only afterwards, so a chatty engine deadlocks the upload
-- `helpers::http::fetch_bytes` follows redirects by hand because the shared HTTP client has auto-redirects off — every hop must re-pass the private-address check
-- `usd_conversion::convert_to_usd` must stay outside transactions: it awaits NBRB over HTTP, and a SQLite write tx held across that deadlocks concurrent uploads. The web `summary` handler runs it on every request (known tradeoff); CLI `stats` is read-only and never converts
-- Web UI lives in `static/` and is embedded into the binary with `include_str!` — a change needs a rebuild, not just a refresh. No bundler: `package.json` only carries `@playwright/test`
+- Errors go through `AppError` (`src/common/error.rs`). Add new variants there. Handlers never return raw library errors.
+- Registration is CLI-only by design. A test checks that there is no web register endpoint.
+- Every import (web upload, URL import, CLI `upload`) goes through `expense_service::import_bytes`. It checks the content in a fixed order: PDF, image (JPEG, PNG, HEIC, WebP), HTML, else Monefy CSV. Keep it free of parsing libraries: PDF text comes from `pdftotext`, HTML `<pre>` is read by hand, photo text from the OCR engine. All three receipt kinds end in `receipt_service::import_receipt_text`.
+- The OCR engine is `tools/detally-ocr/detally-ocr` (Swift, macOS Vision), run as a separate program. Its path is fixed at build time (`OCR_PROGRAM`). Its interface is neutral, so another OS can drop its own program at the same path. Keep platform-specific code out of Rust.
+- Project tooling stays inside the project folder: no system installs, nothing on `PATH`. `pdftotext` is the one old exception, not an example to follow.
+- Engine contract: the image comes in on stdin. Text lines go out on stdout, then one `QR <payload>` line per decoded QR code. A failure is a non-zero exit with a message on stderr. The engine must read all of stdin before it writes much: `run_text_extractor` sends the whole input first and reads the output only after that, so an engine that writes earlier can deadlock the upload.
+- `helpers::http::fetch_bytes` follows redirects by hand, because the shared HTTP client does not follow them. Every hop must pass the private-address check again.
+- `usd_conversion::convert_to_usd` must stay outside transactions. It calls NBRB over HTTP, and a SQLite write transaction held that long blocks other uploads. The web `summary` handler runs it on every request on purpose. CLI `stats` only reads and never converts.
+- The web UI is in `static/` and is built into the binary with `include_str!`. A change needs a rebuild, not just a refresh. There is no bundler: `package.json` only has `@playwright/test`.
 
 # Testing
 
-- Unit tests go in `#[cfg(test)] mod tests` in the same file
-- Stay offline: `import_csv` alone never converts, so USD assertions need seeded `nbrb_rates` (`common::seed_fixture_rates` / `seed_rate` in `tests/common/mod.rs`; in-crate `usd_conversion::seed_usd_rates` / `seed_usd_rate`) or a fetcher injected into `usd_conversion::convert`. CLI tests open the temp DB with `db::connect` before spawning
-- `cargo test` is fully offline. The live tests in `helpers/nbrb.rs` are `#[ignore]`d — run them with `cargo test --lib nbrb -- --ignored` when touching NBRB code or when BYN stops converting. Their failure is the API or network (ECONNRESET happens), not a regression. The stubbed tests replay recorded responses, so only the live run detects an NBRB API change
-- CLI tests spawn the real binary with a unique temp DB each (`Command::env("DATABASE_URL", …)`) — safe because dotenvy never overrides preset vars
-- The default run never needs the OCR engine: tests inject a stub closure into the private `expense_service::import_bytes_with` (same seam as `convert_to_usd` → `convert`). The real engine runs only in `live_ocr_*` tests — `cargo test ocr -- --ignored` (macOS, engine built). `check_photo_rotated.jpg` pins the EXIF orientation handling. the real receipts `check5.*`–`check9.*` in `tests/fixtures` are gitignored (personal data, public repo): local checks only, and their recognized text never goes into committed files. The public samples `check10`–`check18` and `content_*.jpg` come from open sources and are committed: three of them import, the rest pin refusals. `live_ocr_real_photos_parse` runs over every `check<digits>.*` and `content_*` image sitting in `tests/fixtures` (run with `-- --ignored --nocapture` to inspect parsed summaries locally; passes silently when none exist). A photo named in `EXPECTED_REFUSALS` counts as passed only when it fails with `no unique id`, a photo named in `KNOWN_REFUSALS` when it fails with any `BadRequest`; both print as `refused as expected`, and any other failure reports the recognized lines, numbered
-- Fixtures in `tests/fixtures/`: fixture УИs (`…A1`–`…A5`) differ from the УИs embedded in unit-test consts, so DB tests never collide on `(user_id, fiscal_id)`. Anything that uploads `check.pdf`/`check2.pdf` needs `pdftotext` on PATH; `check_photo.png`/`check_photo_rotated.jpg`/`multiline_photo.png`/`blank.png` need the built OCR engine; HTML receipt tests, `multiline_receipt.txt`, and URL tests (validation only) need neither
-- `check_photo.png` is the `check.pdf` text rendered by ImageMagick, not the PDF rendered: at the PDF's tight line spacing Vision merges each item name with its price line. Regenerate with `pdftotext -layout tests/fixtures/check.pdf - | sed 's/[[:space:]]*$//' | magick -background white -fill black -font /System/Library/Fonts/Menlo.ttc -pointsize 28 -interline-spacing 12 label:@- -bordercolor white -border 40 tests/fixtures/check_photo.png` (the brew ImageMagick has no font list, hence the font file)
-- `check_photo_rotated.jpg` is that image turned 90° counter-clockwise with a 36-byte EXIF APP1 segment (orientation 6) spliced in after the SOI. ImageMagick cannot write the tag (`-orient`, `-set exif:Orientation` come out Undefined), hence the splice: `magick tests/fixtures/check_photo.png -rotate -90 -strip -quality 85 stored.jpg`, then `printf '\xff\xd8\xff\xe1\x00\x22Exif\x00\x00\x49\x49\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00' > check_photo_rotated.jpg; tail -c +3 stored.jpg >> check_photo_rotated.jpg`
-- `multiline_qr.png` is generated with CoreImage `CIQRCodeGenerator` (`swift -e`) for `0000000000000000000000A5` (brew ImageMagick has no QR coder); `multiline_photo.png` appends the rendered `multiline_receipt.txt` (Menlo 28pt, interline-spacing 12, border 40) and `multiline_qr.png` (`-filter point -resize 280x280 -border 30`) via `magick -background white -gravity center -append`
+- Unit tests go in `#[cfg(test)] mod tests` in the same file.
+- `cargo test` runs offline and needs no OCR engine.
+- USD: `import_csv` alone never converts. Tests that check USD amounts seed `nbrb_rates` first: `seed_fixture_rates` or `seed_rate` in `tests/common/mod.rs`, or `usd_conversion::seed_usd_rates` or `seed_usd_rate` inside the crate.
+- Photos: tests inject a stub into the private `expense_service::import_bytes_with` instead of running the real engine.
+- CLI tests open the temp database with `db::connect`, then start the real binary with `Command::env("DATABASE_URL", …)`. dotenvy never overrides a variable that is already set.
+- Live tests are `#[ignore]`d:
+  - `cargo test --lib nbrb -- --ignored` calls the real NBRB API. Run it when touching NBRB code. A failure there means the API or the network changed, not a regression.
+  - `cargo test ocr -- --ignored` runs the real OCR engine (macOS, engine built). Add `--nocapture` to see what was parsed.
+- Receipt photos in `tests/fixtures`:
+  - `check5`–`check9` are personal receipts. They are gitignored, and their text never goes into a committed file.
+  - `check10`–`check18` and `content_*.jpg` are public samples. They are committed.
+  - `live_ocr_real_photos_parse` runs on every photo found there. A photo in `EXPECTED_REFUSALS` passes only when it fails with `no unique id`. A photo in `KNOWN_REFUSALS` passes when it fails with any `BadRequest`. Both print `refused as expected`.
+- Fixtures that need extra tools: `check.pdf` and `check2.pdf` need `pdftotext`. `check_photo.png`, `check_photo_rotated.jpg`, `multiline_photo.png`, and `blank.png` need the OCR engine.
 
 # New Receipt Layout
 
-The parser (`receipt_service::parse_receipt`) learns the grammar receipts share, not store names, so a related receipt from an unknown shop parses without a change. For one that does not:
+`receipt_service::parse_receipt` reads the grammar that receipts share, not store names. So a receipt from an unknown shop with a known layout parses without a change.
 
-1. Read the error, it names the failing stage: `receipt has no total` — no total label found; `no items found in receipt` — no item line before the label; `cannot parse total '<token>'` — a label line with a misread amount; `receipt total mismatch` — items or total read wrongly; `receipt has no unique id` — everything parsed, but the paper has no `УИ` and no QR decoded
-2. Compare the engine's text with the photo: `tools/detally-ocr/detally-ocr < tests/fixtures/check<N>.<ext>`; a harness failure carries the recognized lines, numbered
-3. Classify the difference:
-   - Not on the paper (no `УИ`, no QR): the receipt is refused on purpose (decided 2026-12-21) — name the photo in `EXPECTED_REFUSALS`. A receipt of another country is refused by the same check: it has no `УИ`, and its QR payload (`t=…&fn=…&fp=…`) is not an id
-   - OCR noise (a tilted shot splits or glues rows, look-alike characters): fix it in the parser, and only where a store-neutral rule covers it. Do not move photo fixes into the engine's row grouping unless asked: tilt-aware prototypes regressed the un-tilted real photos
-   - OCR lost a digit or a row (a total that no longer adds up to the items): not repaired. The payable total line stays authoritative and a wrong guess must end in an error, so name the photo in `KNOWN_REFUSALS` and pin its layout with a clean synthetic test
-   - Layout (a new way to print an item, a total, a date, or an id): add a rule, as follows
-4. State the rule in store-neutral terms — by what a line looks like, never by shop — and add it only where a sample or the list of mandatory requisites shows it. Walk every known family through it before coding (the receipt consts in `mod tests`: Euroopt PDF, Соседи HTML, the photo layout with and without a discount, inline items, a slip, a price row with `=`, a currency code after the amounts, a glued multiplier, a quantity printed first, a line without a unit price, a name wrapped between a code and its price), then the real photos: `cargo test ocr -- --ignored`. The items sum is the arbiter: a wrong guess must end in an error, never in an import with wrong numbers
-5. Pin the family with a synthetic offline test — an invented shop, items, and ids; the text of a personal receipt never goes into a committed file, and a committed sample photo is no reason to copy its lines into a test
+When a receipt does not parse:
 
-# Debug Mode
+1. Read the error. It names the failing step: `receipt has no total`, `no items found in receipt`, `cannot parse total '<token>'`, `receipt total mismatch`, or `receipt has no unique id`.
+2. Compare the photo with the engine's text: `tools/detally-ocr/detally-ocr < tests/fixtures/check<N>.<ext>`. A test failure shows the recognized lines, numbered.
+3. Find out what is wrong:
+   - The paper has no `УИ` and no QR code. The receipt is refused on purpose. Add the photo to `EXPECTED_REFUSALS`. Receipts from other countries end here too.
+   - OCR noise: a tilted shot splits or glues lines, or reads look-alike characters. Fix it in the parser, with a store-neutral rule. Do not change the engine's row grouping for this unless asked: tilt-aware attempts broke the straight photos.
+   - OCR lost a digit or a line, so the items no longer add up to the total. This is not repaired. The total line stays the source of truth, and a guess could import wrong numbers. Add the photo to `KNOWN_REFUSALS` and cover its layout with a clean synthetic test.
+   - A new layout: a new way to print an item, a total, a date, or an id. Add a rule, as follows.
+4. A rule is store-neutral: it describes what a line looks like, never the shop. Add it only when a sample or the list of mandatory receipt requisites shows it. Check it against every receipt in the parser's tests, then against the real photos: `cargo test ocr -- --ignored`. The items sum decides: a wrong guess must end in an error, never in an import with wrong numbers.
+5. Pin the new layout with a synthetic offline test: an invented shop, items, and ids. Never copy lines from a real receipt into a test.
 
-- Debug builds only (`#[cfg(debug_assertions)]`, `src/common/debug_setup.rs`), used by server startup and the CLI: seeds `debug@example.com` / `debug123` idempotently; deterministic token printed on startup; debug JWT secret overrides `.env` `JWT_SECRET`
-- Never point a debug build at a database with real data: it inserts a known-password user and signs tokens with a secret that is public in the source
-- Server logs default to ERROR only — set `RUST_LOG=info` to see the startup line and the debug banner; the CLI has no logging
+# Receipt Parser
 
-# CLI Mode
-
-- All session I/O goes through the `LineIo` trait (`src/cli/line_io.rs`): `PlainLineIo` (pipes and tests) or `EditorLineIo` (rustyline)
-- The editor is picked only when both stdin and stdout are TTYs (`should_use_editor`) — rustyline's own pipe fallback doesn't print prompts, so this gate keeps scripted runs and tests byte-stable
-- `PlainLineIo` uses the trait defaults for `read_password` and `read_auth_line` (ordinary line reads), so scripted login/register output stays byte-identical; in TTY mode auth prompts go through a helper-free editor, so completion and history never leak into auth answers
-- Ctrl-C / Ctrl-D at any prompt exits cleanly (`AuthFlow::Exit`) — except the rpassword prompt, where Ctrl-C kills the process (rpassword re-raises SIGINT)
-- Colors (`src/cli/style.rs`): one `AtomicBool` gate set at startup (stdout TTY, no `NO_COLOR`, `TERM != dumb`). Pad cells first (`{:<14}`), then wrap with `style::*` — ANSI bytes break alignment. Flag-sensitive tests serialize via `style::lock_style()`
+- Fiscal id (`find_receipt_uid`): a decoded QR code wins (`QR <payload>` line). The printed `УИ` is the fallback, because OCR misreads its look-alike characters. No id means a BadRequest: there is nothing to deduplicate by.
+- Date: a date followed by a time wins over a bare date. Promo footers carry bare dates.
+- Total: the first label line ends the items. The amount is the last amount of the first payable label line (`итого к оплате`, `к оплате`), or of the first label line when none is payable. A lone label takes the first amount on the next lines (`total_after_label`). A misread amount on a label line stays an error and is never taken from another line.
+- Discount (`parse_discount_line`): a line that starts with `скидк` and ends with an amount. The sign is ignored. `ИТОГО СКИДКА …` is a summary, not a discount. Discounts after the first total label go to the last item.
+- Card payment (`is_paid_by_card`): the card words (`безналичн`, `карт`) are read from the first total label on. Item names contain them too (`Картофель`).
+- Multi-byte characters: strip a prefix with `strip_prefix`, never with `&s[1..]`. `х` and `ж` take two bytes, and byte slicing panics on them.
+- Images are sniffed before HTML. `looks_like_html` searches the whole payload for `<pre`, and image bytes can match.
+- Vision: language correction is off, because it rewrites names, codes, and `УИ`. Pass the EXIF orientation to `VNImageRequestHandler`, or the boxes of a photo stored sideways come back wrong.
 
 # Gotchas
 
-- Monefy CSV: duplicate "currency" headers break serde — parse `StringRecord` by index (0=date, 1=account, 2=category, 3=amount, 4=currency, 5=converted, 6=currency dup, 7=description) with `.flexible(true)` (empty trailing rows)
-- `Account` is `snake_case` in JSON ("Payment_card") but the DB stores the display form ("Payment card")
-- sqlx 0.8 lacks rust_decimal for SQLite: amounts are TEXT (`Decimal::to_string()` on write, parse on read). Never `SUM(amount)` in SQL (TEXT→REAL float drift) — aggregate Decimals in Rust (`analytics_service`). `dec!()` needs the `macros` feature
-- Formatting a `Decimal` with a precision (`{:.2}`) truncates instead of rounding (`1.016` prints `1.01`): `round_dp` first (`views::money`); summed quantities print through `normalize()` (`1.000 + 1.000` → `2`), unit prices at their stored precision
-- A CLI price is never printed without its currency code: pad the amount in its cell first, then append ` {code}` (`17.26 USD`, `1.16 BYN x 1.072      1.24 BYN`). The pending `receipts` list is the known exception, left bare on purpose — its output was frozen when `items` was designed
-- Two receipt orders on purpose: `list_pending_receipts` stays `ORDER BY rowid` (the web JSON order and a test pin it), `list_receipts` is `ORDER BY date, rowid` — `analytics_service::journal` groups consecutive equal dates, so a re-sorted `list_receipts` splits a day in two
-- Sort by `rowid` (insertion order), never by `id` — UUIDs would randomize it. Dates are ISO TEXT; bind `NaiveDate` directly
-- `sqlite::memory:` is private per connection: pools need `max_connections(1)` and no `idle_timeout`/`max_lifetime`; `foreign_keys` is per-connection. Always build pools through `db::connect` — never a one-off PRAGMA
-- NBRB has a rate for every calendar date (no walk-back fallback); `Decimal / 0` panics — conversion guards `rate > 0`; a corrupt cached rate refetches and overwrites (`INSERT OR REPLACE`)
-- Receipt matching SQL uses `NOT EXISTS (… r.expense_id = expenses.id)`, never `id NOT IN (…)` — NULL pending receipts make `NOT IN` match nothing
-- Fiscal id (`find_receipt_uid`): prefers the first `QR <payload>` line whose trimmed payload is 16–40 ASCII alphanumerics (avoiding OCR look-alike misreads on the printed `УИ`), else the id printed after a `УИ` label — in any case, Vision returns `Уи` — separated from it by a space or a colon; the separator keeps an item name that merely starts with `УИ` out. Missing id → BadRequest (can't dedup): a receipt whose paper carries neither `УИ` nor QR is refused on purpose
-- Receipt date (`find_receipt_date`): a date followed by a time — directly or behind one colon-ended label (`03.04.25 Время: 09:15:00`) — beats any bare date (promo footers `с dd.mm.yyyy по …` must not hijack it). Two-digit years parse (`%y`), but among bare dates a four-digit-year one wins: a dotted time (`20.12.36`) parses as a date
-- Receipt total: `total_label` recognizes a line that starts — not merely contains — `итого к оплате`, a bare `итого` or `к оплате`, past any non-letters and in any case (Vision returns `иТоГО К ОПЛАТЕ` at some geometries), and is not followed at once by a discount summary (`ИТОГО СКИДКА -…` sums up a receipt's discounts, while `ИТОГО К ОПЛАТЕ СО СКИДКОЙ …` is a total). The first label line ends the items; the amount is the last amount of the label line (`110,00 BYN` may carry a currency code) and comes from the first payable line (`итого к оплате`, `к оплате`), else from that first label line (Euroopt prints an intermediate `ИТОГО` above the payable one). When the label stands alone (OCR split a two-column row on a tilted photo), the total is the first non-negative amount on the following lines (`total_after_label`) — discounted receipts print `ИТОГО СКИДКА -…` before the payment line. A misread amount on a non-lone label line stays an error and is never replaced from another line: two tests pin it, which is why a photo that lost a digit of its total is refused
-- Price lines & wrapped names: a line ending in `price [×] quantity total` is an item line and what precedes is the item's code and name (`split_price_tail`; `parse_price_line` is the empty-head case). Amounts take `.` or `,`, a leading `=` and a trailing currency code (`parse_amount`, `split_price_tail`). A multiplier glued between two amounts (`50.00x1.000`) is split, a pack size in a name (`1*8РУЛ`, `СЛ.1*8РУЛ`) is not (`split_glued_multiplier`). Of the two operands of a multiplier the one with exactly two decimals is the price and the other the quantity (`1.000 * 1.49 1.49` prints the quantity first; `5 x2 10` keeps the first as the price). A tail of `quantity total` with no price before it (`4810000000000 x1.000 1.69`) is an item whose unit price is the total divided by the quantity, rounded to kopecks (a quotient outside the `Decimal` range is no item): a lone number of ≥ `INLINE_CODE_MIN_LEN` digits before a quantity is the item's code, never its price (`is_unit_price`). A quantity is a number with a multiplier prefix (Cyrillic `х`/`Х`, Latin `x`/`X`, Соседи `*`, `×` (U+00D7), OCR's `ж` — strip via `strip_prefix`, never byte slicing, `&s[1..]` panics on multi-byte chars), a unit before the multiplier (`шт×1.000`), a multiplier token of its own, or a unit suffix (`1шт`); a bare number is none, so `code price total` stays out. What the head yields depends on its shape (`item_identity`): an all-digit head is a lone code and the name is all buffered lines; a head with text carries the name, with its code either on itself or on the first buffered line — a code sharing a name's line must be ≥ `INLINE_CODE_MIN_LEN` (6) digits, because names start with short numbers (`400г`); without a code the head alone is the name; an empty head takes the last buffered line only (Соседи prints a column header above item 1). `State::Idle` buffers plain lines since the last boundary: `is_document_line` resets on standalone `док` in any case so `ДОКТОР` stays in names, `is_column_header` (≥ 2 of `наименование`, `товар`, `цена`, `кол-во`, `количество`, `сумма`, `итого`, `стоимость`) on a table header, and `is_rule_line` drops lines without any alphanumeric char, such as `-`
-- Blocks in the layout `code / name / price`: `State::ExpectPrice` keeps up to `NAME_MAX_LINES` (4) lines of a name. A block that meets a boundary (`ends_open_block`: a digit line, an item line, a document line, a column header) or the end of the items without a price is remembered as `unpriced` and becomes `cannot parse price line for item '…'` only when the items do not add up or there are none; a block longer than a name wraps is junk: its code and its lines are dropped, and the line that overflows it starts afresh. A digit line is no item code when the next line is an item with a code or a name of its own (a receipt or register number on a line of its own). A unit on a line of its own right after an item (`1кг`) is dropped, so it never joins the next item's name (`is_unit_line`)
-- Receipt discounts (`parse_discount_line`): a line that starts with `скидк` and ends with an amount — `Скидка -0.06`, `Скидка= 0.45`, `СКИДКА НА СУММУ =0.07-` — is a discount of `abs` whatever its sign. An item line is never one (`Скидка дня 1.50 *1.000 1.50` is an item) and `ИТОГО СКИДКА …` is a summary. Under an item the discount reduces that item; the `скидк` lines after the first total label are summed, go to the last item, and count only when the items then add up to the total
-- Card-payment detection (`is_paid_by_card(text, payment, total)`): case-insensitive `contains("картой")` over the whole text; a line containing `банккарта` after dropping `' ' | '.' | ',' | ';' | ':' | '-'` (`БАНК.КАРТА`, `БАНК,КАРТА`, etc.); and from the first total label on, where the payment lines stand, a line with `безналичн` whose first amount after the word, if any, is not zero (`Безналичными: 108.33`, a bare `БЕЗНАЛИЧНЫМИ`; `БЕЗНАЛИЧНЫМИ 0.00` is cash) or a line with `карт` and a token equal to the total (`банковская карта 1.49`) (`pays_by_card_wording`). The two card words are read below the total only: a single-item receipt carries its total on the item's own line, and items are called `Картофель`. Euroopt's `Карта "Еплюс"` bonus block names no paid sum and stays Cash
-- HTML: `looks_like_html` matches a leading `<!doctype`/`<html` or a `<pre` + delimiter byte anywhere — the delimiter rule keeps `<premium` in CSV text out of the HTML branch. Lowercase tags with `to_ascii_lowercase` (byte offsets preserved; Unicode `to_lowercase` can change length); `<` opens a tag only before an ASCII letter/`/`/`!`; the tag-end scan skips `>` inside quoted attributes
-- Images must be sniffed before HTML: `looks_like_html` scans the whole payload for `<pre`, which arbitrary image bytes can match
-- Vision returns one fragment per column in arbitrary order: the engine sorts by vertical center, joins fragments into a line, then sorts left to right. Boxes come back for the upright image only when the EXIF orientation is passed to `VNImageRequestHandler` — a portrait phone photo is stored sideways
-- Vision runs with `usesLanguageCorrection` off (it rewrites product names, codes, УИ) and still confuses look-alike characters in printed `УИ` (`0/O/D`, `1/B`, `8/B`); the engine also runs `VNDetectBarcodesRequest` (`.qr`) in the same handler and prints single-line payloads as `QR <payload>` so deduplication uses the exact QR fiscal id
-- `pdftotext`, the OCR engine and argon2 run synchronously in async handlers (accepted tradeoff). Both text extractors go through `run_text_extractor`: broken stdin pipe → BadRequest, missing program → Internal
+- Monefy CSV has two `currency` headers, which breaks serde. Parse by column index with `.flexible(true)`.
+- `Account` is `snake_case` in JSON (`Payment_card`) and has a space in the database (`Payment card`).
+- sqlx 0.8 has no `rust_decimal` for SQLite, so amounts are stored as TEXT. Never `SUM(amount)` in SQL: the sum goes through floats. Sum Decimals in Rust (`analytics_service`). `dec!()` needs the `macros` feature.
+- `{:.2}` on a `Decimal` cuts off digits instead of rounding. Call `round_dp` first (`views::money`).
+- A CLI price always shows its currency code (`17.26 USD`). Pad the cell first, then add the code. The pending `receipts` list is the one exception, left as is on purpose.
+- Sort by `rowid`, never by `id`: UUIDs are random. `list_pending_receipts` sorts by `rowid` and `list_receipts` by `date, rowid`. Keep it so: the web JSON order and the `items` journal (`analytics_service::journal`) depend on it.
+- `sqlite::memory:` is private to one connection. Such pools need `max_connections(1)` and no `idle_timeout` or `max_lifetime`. Always build pools with `db::connect`, never by hand: `foreign_keys` is set per connection.
+- `Decimal / 0` panics, so a rate is used only when it is positive. NBRB has a rate for every date.
+- Receipt matching SQL uses `NOT EXISTS`, never `id NOT IN`. `NOT IN` matches nothing while a pending receipt has no expense.
+- `pdftotext`, the OCR engine, and argon2 run synchronously in async handlers (accepted). Both text extractors go through `run_text_extractor`: a broken stdin pipe is a BadRequest, a missing program is Internal.
+
+# Debug Mode
+
+- Debug builds only (`src/common/debug_setup.rs`), used by the server and the CLI. Seeds `debug@example.com` / `debug123`, prints a token at startup, and signs tokens with a JWT secret that is public in the source.
+- Never point a debug build at a database with real data.
+- The server logs errors only. Set `RUST_LOG=info` to see the startup lines and the debug banner. The CLI has no logging.
+
+# CLI Mode
+
+- All session I/O goes through the `LineIo` trait (`src/cli/line_io.rs`): `PlainLineIo` or `EditorLineIo`.
+- The editor is used only when both stdin and stdout are TTYs (`should_use_editor`). This keeps scripted runs and tests byte-stable.
+- In a TTY, the login and register prompts use an editor without completion or history.
+- Ctrl-C and Ctrl-D at a prompt exit cleanly. The one exception is the password prompt in a TTY, where Ctrl-C kills the process.
+- Colors (`src/cli/style.rs`) are on only when stdout is a TTY, `NO_COLOR` is unset, and `TERM` is not `dumb`. Tests that depend on colors use `style::lock_style()`.
