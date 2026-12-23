@@ -347,7 +347,7 @@ static/
 ├── index.html              # web UI, embedded into the binary
 ├── app.js
 ├── style.css
-└── icons/                  # logos (DetallyLogo.png, DetallyLogo_white.png)
+└── icons/                  # logos (DetallyLogo.png, DetallyLogo_white.png) and the social preview (DetallyLogo_social.png)
 
 migrations/
 └── 0001_init.sql           # schema
