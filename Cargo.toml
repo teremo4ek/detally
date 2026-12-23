@@ -2,6 +2,9 @@
 name = "detally"
 version = "0.1.0"
 edition = "2024"
+description = "Self-hosted expense tracker that breaks spending down to individual receipt items"
+license = "MIT"
+repository = "https://github.com/teremo4ek/detally"
 
 [dependencies]
 axum = { version = "0.8", features = ["multipart"] }

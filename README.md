@@ -344,3 +344,7 @@ cargo test -- --test-threads=1          # sequential (useful for shared state)
 - **Connection pool** — `sqlx::SqlitePool` in `AppState`; concurrent SQLite writers serialized by the pool and busy timeout
 - **Separation of concerns** — handlers (HTTP layer), services (business logic), models (data types)
 - **Exact money** — `rust_decimal::Decimal` end-to-end, serialized as JSON strings
+
+## License
+
+Released under the [MIT License](LICENSE).
