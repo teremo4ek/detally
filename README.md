@@ -10,7 +10,7 @@ Personal spending control with maximum detail. CSV exports from [Monefy](https:/
 
 ## What works where
 
-- **Everyone** — Monefy CSV import in any currency, expenses, and analytics by category, account, and timeline, in the web UI, the CLI, and the JSON API.
+- **Everyone** — Monefy CSV import in any currency, expenses, and totals in the web UI; analytics by category, account, and timeline in the CLI and the JSON API.
 - **Belarus** — BYN expenses get a USD amount at the official NBRB rate; store receipts in BYN are parsed into line items and matched to expenses.
 - **Photos** — they need the OCR engine, macOS only for now; the CLI and the API accept them, the web UI does not yet.
 - **Receipts without a `УИ` or QR code** — non-fiscal slips, receipts of other countries — are refused.
