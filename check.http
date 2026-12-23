@@ -1,8 +1,4 @@
-
-###  Register
-curl -X POST http://localhost:3000/api/auth/register \
-  -H "Content-Type: application/json" \
-  -d '{"email": "user@example.com", "password": "password123"}'
+@token = paste the token from the Login response
 
 ### Login
 POST http://localhost:3000/api/auth/login HTTP/1.1
@@ -15,41 +11,41 @@ content-type: application/json
 
 ### Upload CSV
 curl -X POST http://localhost:3000/api/expenses/upload \
-  -H "Authorization: Bearer eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIwMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDEiLCJleHAiOjE3OTE2MzExMjR9.XpBMc4vGwX5BsoCGg0E_L2hZCYeJUaNqO2eZ2w3MlP4" \
+  -H "Authorization: Bearer {{token}}" \
   -F "file=@tests/fixtures/monefy.csv"
 
 ### Get summary
 curl http://localhost:3000/api/analytics/summary \
-  -H "Authorization: Bearer eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIwMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDEiLCJleHAiOjE3OTE2MzExMjR9.XpBMc4vGwX5BsoCGg0E_L2hZCYeJUaNqO2eZ2w3MlP4"
+  -H "Authorization: Bearer {{token}}"
 
 ### Get breakdown by category
 curl http://localhost:3000/api/analytics/by-category?from=2026-04-01&to=2026-04-30 \
-  -H "Authorization: Bearer eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIwMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDEiLCJleHAiOjE3OTE2MzExMjR9.XpBMc4vGwX5BsoCGg0E_L2hZCYeJUaNqO2eZ2w3MlP4"
+  -H "Authorization: Bearer {{token}}"
 
 ### Get daily timeline
 curl http://localhost:3000/api/analytics/timeline?group_by=day \
-  -H "Authorization: Bearer eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIwMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDEiLCJleHAiOjE3OTE2MzExMjR9.XpBMc4vGwX5BsoCGg0E_L2hZCYeJUaNqO2eZ2w3MlP4"
+  -H "Authorization: Bearer {{token}}"
 
 ### Upload Euroopt receipt PDF
 curl -X POST http://localhost:3000/api/expenses/upload \
-  -H "Authorization: Bearer eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIwMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDEiLCJleHAiOjE3OTE2MzExMjR9.XpBMc4vGwX5BsoCGg0E_L2hZCYeJUaNqO2eZ2w3MlP4" \
+  -H "Authorization: Bearer {{token}}" \
   -F "file=@tests/fixtures/check.pdf"
 
 ### Upload Sosedi receipt HTML
 curl -X POST http://localhost:3000/api/expenses/upload \
-  -H "Authorization: Bearer eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIwMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDEiLCJleHAiOjE3OTE2MzExMjR9.XpBMc4vGwX5BsoCGg0E_L2hZCYeJUaNqO2eZ2w3MlP4" \
+  -H "Authorization: Bearer {{token}}" \
   -F "file=@tests/fixtures/check3.html"
 
 ### Import receipt from URL
 curl -X POST http://localhost:3000/api/receipts/url \
-  -H "Authorization: Bearer eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIwMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDEiLCJleHAiOjE3OTE2MzExMjR9.XpBMc4vGwX5BsoCGg0E_L2hZCYeJUaNqO2eZ2w3MlP4" \
+  -H "Authorization: Bearer {{token}}" \
   -H "Content-Type: application/json" \
-  -d '{"url": "https://sosedi.by/receipt/EC48CAF708764A540719225F"}'
+  -d '{"url": "<url>"}'
 
 ### Get pending receipts
 curl http://localhost:3000/api/receipts/pending \
-  -H "Authorization: Bearer eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIwMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDEiLCJleHAiOjE3OTE2MzExMjR9.XpBMc4vGwX5BsoCGg0E_L2hZCYeJUaNqO2eZ2w3MlP4"
+  -H "Authorization: Bearer {{token}}"
 
 ### Get receipt items of an expense
 curl http://localhost:3000/api/expenses/<expense-id>/receipt \
-  -H "Authorization: Bearer eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIwMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwMDEiLCJleHAiOjE3OTE2MzExMjR9.XpBMc4vGwX5BsoCGg0E_L2hZCYeJUaNqO2eZ2w3MlP4"
+  -H "Authorization: Bearer {{token}}"
