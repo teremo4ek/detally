@@ -72,10 +72,10 @@ Converted 41 expenses to USD
 To resume, continue at the first unchecked box. Each step is test first, then the code, then a commit that ticks the box.
 
 - [x] 0. Create the issue, the branch, and commit this plan.
-- [ ] 1. `views.rs`: `folder_file_line`, `render_folder_header`, `render_folder_summary` and their tests (singular and plural, zero parts left out, the unconverted tail).
-- [ ] 2. `commands.rs`: `folder_files` and its tests (order, `.CSV` last, dot-files, subfolders, a missing folder). `expand_home` and its tests (`~`, `~/x`, `~user/x` left alone).
-- [ ] 3. `commands.rs`: the `progress` parameter, the folder arm, the stop rule. Tests with a temporary folder built from `tests/fixtures`: every file in order, CSV last and attaching the receipts before it, a failed file and the batch going on, dot-files and subfolders skipped, an oversized file (a sparse file), an empty folder, a second run with duplicates, and a stop on a closed pool (a bad file is listed, the next file stops, the last is never reached).
-- [ ] 4. `session.rs`: pass the writer as `progress`. A script test checks that the lines come out in order, in one reply.
+- [x] 1. `views.rs`: `folder_file_line`, `render_folder_header`, `render_folder_summary` and their tests (singular and plural, zero parts left out, the unconverted tail).
+- [x] 2. `commands.rs`: `folder_files` and its tests (order, `.CSV` last, dot-files, subfolders, a missing folder). `expand_home` and its tests (`~`, `~/x`, `~user/x` left alone).
+- [x] 3. `commands.rs`: the `progress` parameter, the folder arm, the stop rule. Tests with a temporary folder built from `tests/fixtures`: every file in order, CSV last and attaching the receipts before it, a failed file and the batch going on, dot-files and subfolders skipped, an oversized file (a sparse file), an empty folder, a second run with duplicates, and a stop on a closed pool (a bad file is listed, the next file stops, the last is never reached).
+- [x] 4. `session.rs`: pass the writer as `progress`. A script test checks that the lines come out in order, in one reply.
 - [ ] 5. The help text and its test, `README.md`, `CLAUDE.md`.
 - [ ] 6. `tests/cli_tests.rs`: the same cases through the real binary, plus `live_ocr_cli_upload_folder_photo` (`#[ignore]`, needs the engine).
 - [ ] 7. A manual run on a throwaway database: `DATABASE_URL=sqlite:/tmp/<name>.db cargo run -- cli`, with a temporary folder of public fixtures (PDF, HTML, a photo), a junk file and a subfolder.

@@ -10,6 +10,9 @@ use crate::common::models::{
 use crate::common::services::analytics_service::{
     AmountKind, FoundItems, ItemJournal, TopProducts,
 };
+use crate::common::error::AppError;
+use crate::common::models::ReceiptStatus;
+use crate::common::services::expense_service::UploadOutcome;
 use crate::common::services::receipt_service::CURRENCY;
 
 use super::style;
@@ -332,10 +335,133 @@ pub fn render_found_items(
     lines.join("\n")
 }
 
+const FOLDER_NAME_COLUMN: usize = 24;
+
+#[derive(Default)]
+pub struct FolderReport {
+    pub files: usize,
+    pub receipts: usize,
+    pub expenses: usize,
+    pub duplicates: usize,
+    pub not_imported: usize,
+    pub converted: usize,
+    pub skipped: usize,
+}
+
+pub fn render_folder_header(path: &str, files: usize, subfolders: usize) -> String {
+    let skipped = if subfolders > 0 {
+        format!(" ({} skipped)", count(subfolders, "subfolder"))
+    } else {
+        String::new()
+    };
+    if files == 0 {
+        return format!("No files to import in '{path}'{skipped}.");
+    }
+    format!(
+        "Importing {} from {path}{skipped}",
+        count(files, "file")
+    )
+}
+
+fn folder_line(name: &str, text: String) -> String {
+    format!("{name:<width$}  {text}", width = FOLDER_NAME_COLUMN)
+}
+
+pub fn folder_file_line(name: &str, outcome: &UploadOutcome) -> String {
+    let text = match outcome {
+        UploadOutcome::Receipt(receipt) => match receipt.status {
+            ReceiptStatus::Attached => format!(
+                "receipt {}, {} {}, {}, attached to matching expense",
+                receipt.date,
+                receipt.total,
+                receipt.currency,
+                count(receipt.item_count, "item")
+            ),
+            ReceiptStatus::Pending => format!(
+                "receipt {}, {} {}, {}, pending",
+                receipt.date,
+                receipt.total,
+                receipt.currency,
+                count(receipt.item_count, "item")
+            ),
+            ReceiptStatus::Duplicate => {
+                let state = if receipt.expense_id.is_some() {
+                    "attached to an expense"
+                } else {
+                    "still pending"
+                };
+                format!(
+                    "receipt already uploaded: {}, {} {} ({state})",
+                    receipt.date, receipt.total, receipt.currency
+                )
+            }
+        },
+        UploadOutcome::Csv(report) => {
+            let mut text = format!("{} imported", count(report.imported, "expense"));
+            if report.duplicates > 0 {
+                text.push_str(&format!(
+                    ", {}",
+                    count(report.duplicates, "duplicate")
+                ));
+            }
+            if report.receipts_attached > 0 {
+                text.push_str(&format!(
+                    ", {} attached",
+                    count(report.receipts_attached, "pending receipt")
+                ));
+            }
+            text
+        }
+    };
+    folder_line(name, text)
+}
+
+pub fn folder_failure_line(name: &str, error: &AppError) -> String {
+    folder_line(name, format!("not imported: {error}"))
+}
+
+pub fn folder_stop_line(name: &str, file: usize, total: usize) -> String {
+    format!("Stopped at '{name}' (file {file} of {total}).")
+}
+
+pub fn render_folder_summary(report: &FolderReport) -> String {
+    let mut parts = Vec::new();
+    for (n, noun, rest) in [
+        (report.receipts, "receipt", " imported"),
+        (report.expenses, "expense", " imported"),
+        (report.duplicates, "duplicate", ""),
+        (report.not_imported, "file", " not imported"),
+    ] {
+        if n > 0 {
+            parts.push(format!("{}{rest}", count(n, noun)));
+        }
+    }
+    if parts.is_empty() {
+        parts.push("nothing imported".to_string());
+    }
+    let mut lines = vec![style::bold(&format!(
+        "{}: {}",
+        count(report.files, "file"),
+        parts.join(", ")
+    ))];
+    if report.converted + report.skipped > 0 {
+        let mut conversion = format!("Converted {} expenses to USD", report.converted);
+        if report.skipped > 0 {
+            conversion.push_str(&format!(
+                ", {} left unconverted (will retry on next upload)",
+                report.skipped
+            ));
+        }
+        lines.push(conversion);
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::models::{Account, TransactionKind};
+    use crate::common::models::{Account, ReceiptReport, TransactionKind};
+    use crate::common::services::expense_service::ImportReport;
     use crate::common::services::analytics_service as analytics;
     use chrono::NaiveDate;
     use rust_decimal::dec;
@@ -893,5 +1019,213 @@ Amounts are in USD; add 'native' for original currencies. Item amounts are alway
                 "1 line, 0.82 BYN",
             )
         );
+    }
+
+    fn receipt_outcome(status: ReceiptStatus, expense_id: Option<uuid::Uuid>) -> UploadOutcome {
+        UploadOutcome::Receipt(ReceiptReport {
+            status,
+            date: date("2026-11-02"),
+            total: dec!(11.51),
+            currency: "BYN".into(),
+            item_count: 4,
+            expense_id,
+        })
+    }
+
+    fn csv_outcome(imported: usize, duplicates: usize, receipts_attached: usize) -> UploadOutcome {
+        UploadOutcome::Csv(ImportReport {
+            imported,
+            duplicates,
+            receipts_attached,
+        })
+    }
+
+    fn folder_report(
+        files: usize,
+        receipts: usize,
+        expenses: usize,
+        duplicates: usize,
+        not_imported: usize,
+    ) -> FolderReport {
+        FolderReport {
+            files,
+            receipts,
+            expenses,
+            duplicates,
+            not_imported,
+            converted: 0,
+            skipped: 0,
+        }
+    }
+
+    #[test]
+    fn test_render_folder_header() {
+        assert_eq!(
+            render_folder_header("receipts", 4, 0),
+            "Importing 4 files from receipts"
+        );
+        assert_eq!(
+            render_folder_header("/r", 4, 2),
+            "Importing 4 files from /r (2 subfolders skipped)"
+        );
+        assert_eq!(
+            render_folder_header("/r", 1, 1),
+            "Importing 1 file from /r (1 subfolder skipped)"
+        );
+        assert_eq!(
+            render_folder_header("receipts", 0, 0),
+            "No files to import in 'receipts'."
+        );
+        assert_eq!(
+            render_folder_header("receipts", 0, 3),
+            "No files to import in 'receipts' (3 subfolders skipped)."
+        );
+    }
+
+    #[test]
+    fn test_folder_file_line_receipts() {
+        let expense_id = uuid::Uuid::new_v4();
+        let pad = " ".repeat(17);
+        assert_eq!(
+            folder_file_line(
+                "check.pdf",
+                &receipt_outcome(ReceiptStatus::Attached, Some(expense_id))
+            ),
+            format!("check.pdf{pad}receipt 2026-11-02, 11.51 BYN, 4 items, attached to matching expense")
+        );
+        assert_eq!(
+            folder_file_line("check.pdf", &receipt_outcome(ReceiptStatus::Pending, None)),
+            format!("check.pdf{pad}receipt 2026-11-02, 11.51 BYN, 4 items, pending")
+        );
+        assert_eq!(
+            folder_file_line("check.pdf", &receipt_outcome(ReceiptStatus::Duplicate, None)),
+            format!("check.pdf{pad}receipt already uploaded: 2026-11-02, 11.51 BYN (still pending)")
+        );
+        assert_eq!(
+            folder_file_line(
+                "check.pdf",
+                &receipt_outcome(ReceiptStatus::Duplicate, Some(expense_id))
+            ),
+            format!("check.pdf{pad}receipt already uploaded: 2026-11-02, 11.51 BYN (attached to an expense)")
+        );
+        let UploadOutcome::Receipt(report) = receipt_outcome(ReceiptStatus::Pending, None) else {
+            unreachable!()
+        };
+        let single = UploadOutcome::Receipt(ReceiptReport {
+            item_count: 1,
+            ..report
+        });
+        assert_eq!(
+            folder_file_line("check.pdf", &single),
+            format!("check.pdf{pad}receipt 2026-11-02, 11.51 BYN, 1 item, pending")
+        );
+    }
+
+    #[test]
+    fn test_folder_file_line_csv() {
+        assert_eq!(
+            folder_file_line("monefy.csv", &csv_outcome(41, 0, 0)),
+            format!("monefy.csv{}41 expenses imported", " ".repeat(16))
+        );
+        assert_eq!(
+            folder_file_line("rows.csv", &csv_outcome(1, 2, 1)),
+            format!(
+                "rows.csv{}1 expense imported, 2 duplicates, 1 pending receipt attached",
+                " ".repeat(18)
+            )
+        );
+        assert_eq!(
+            folder_file_line("monefy.csv", &csv_outcome(0, 41, 0)),
+            format!("monefy.csv{}0 expenses imported, 41 duplicates", " ".repeat(16))
+        );
+    }
+
+    #[test]
+    fn test_folder_file_line_keeps_two_spaces_after_a_long_name() {
+        let name = "photo_2026-12-15_18-34-02.jpg";
+        assert_eq!(name.len(), 29);
+        assert_eq!(
+            folder_file_line(name, &csv_outcome(2, 0, 0)),
+            format!("{name}  2 expenses imported")
+        );
+    }
+
+    #[test]
+    fn test_folder_failure_and_stop_lines() {
+        let error = AppError::BadRequest("expected at least 8 columns, got 1".into());
+        assert_eq!(
+            folder_failure_line("notes.txt", &error),
+            format!(
+                "notes.txt{}not imported: bad request: expected at least 8 columns, got 1",
+                " ".repeat(17)
+            )
+        );
+        assert_eq!(
+            folder_stop_line("photo4.jpg", 4, 12),
+            "Stopped at 'photo4.jpg' (file 4 of 12)."
+        );
+    }
+
+    #[test]
+    fn test_render_folder_summary() {
+        let _guard = style::lock_style();
+        let full = FolderReport {
+            files: 4,
+            receipts: 1,
+            expenses: 41,
+            duplicates: 1,
+            not_imported: 1,
+            converted: 41,
+            skipped: 0,
+        };
+        assert_eq!(
+            render_folder_summary(&full),
+            "4 files: 1 receipt imported, 41 expenses imported, 1 duplicate, 1 file not imported\n\
+             Converted 41 expenses to USD"
+        );
+        let unconverted = FolderReport {
+            skipped: 1,
+            ..folder_report(3, 2, 0, 0, 0)
+        };
+        assert_eq!(
+            render_folder_summary(&unconverted),
+            "3 files: 2 receipts imported\n\
+             Converted 0 expenses to USD, 1 left unconverted (will retry on next upload)"
+        );
+        assert_eq!(
+            render_folder_summary(&folder_report(1, 0, 0, 0, 0)),
+            "1 file: nothing imported"
+        );
+        assert_eq!(
+            render_folder_summary(&folder_report(1, 0, 0, 0, 1)),
+            "1 file: 1 file not imported"
+        );
+        assert_eq!(
+            render_folder_summary(&folder_report(2, 0, 0, 2, 0)),
+            "2 files: 2 duplicates"
+        );
+        let singular = FolderReport {
+            files: 1,
+            receipts: 1,
+            expenses: 1,
+            duplicates: 1,
+            not_imported: 1,
+            converted: 1,
+            skipped: 0,
+        };
+        assert_eq!(
+            render_folder_summary(&singular),
+            "1 file: 1 receipt imported, 1 expense imported, 1 duplicate, 1 file not imported\n\
+             Converted 1 expenses to USD"
+        );
+    }
+
+    #[test]
+    fn test_render_folder_summary_is_bold_when_colored() {
+        let _guard = style::lock_style();
+        style::set_for_test(true);
+        let out = render_folder_summary(&folder_report(1, 1, 0, 0, 0));
+        style::set_for_test(false);
+        assert_eq!(out, "\x1b[1m1 file: 1 receipt imported\x1b[0m");
     }
 }
