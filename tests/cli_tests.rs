@@ -18,10 +18,14 @@ fn cleanup_db(path: &Path) {
     }
 }
 
-fn run_cli_with_db(args: &[&str], script: &str, db_url: &str) -> (String, String, Option<i32>) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_detally"))
-        .args(args)
-        .env("DATABASE_URL", db_url)
+fn cli_command(args: &[&str], db_url: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_detally"));
+    command.args(args).env("DATABASE_URL", db_url);
+    command
+}
+
+fn run_command(mut command: Command, script: &str) -> (String, String, Option<i32>) {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -38,6 +42,10 @@ fn run_cli_with_db(args: &[&str], script: &str, db_url: &str) -> (String, String
         String::from_utf8_lossy(&output.stderr).into_owned(),
         output.status.code(),
     )
+}
+
+fn run_cli_with_db(args: &[&str], script: &str, db_url: &str) -> (String, String, Option<i32>) {
+    run_command(cli_command(args, db_url), script)
 }
 
 fn run_cli(args: &[&str], script: &str) -> (String, String, Option<i32>) {
@@ -94,6 +102,16 @@ fn fixture(name: &str) -> String {
         .to_str()
         .unwrap()
         .to_string()
+}
+
+fn temp_folder() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("detally_test_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn folder_line(name: &str, text: &str) -> String {
+    format!("{name:<24}  {text}")
 }
 
 fn command_replies(stdout: &str) -> Vec<String> {
@@ -175,6 +193,164 @@ fn cli_upload_missing_file() {
     let (stdout, _stderr, code) = run_cli(&["cli"], script);
     assert_eq!(code, Some(0));
     assert!(stdout.contains("cannot read"));
+}
+
+#[tokio::test]
+async fn cli_upload_folder_imports_every_file_in_order() {
+    let (db_url, db_path) = temp_db_url();
+    seed_fixture_rates(&db_url).await;
+    let dir = temp_folder();
+    for name in ["check3.html", "monefy.csv"] {
+        std::fs::copy(fixture(name), dir.join(name)).unwrap();
+    }
+    std::fs::write(dir.join("notes.txt"), "not a receipt").unwrap();
+    std::fs::write(dir.join(".DS_Store"), "x").unwrap();
+    std::fs::create_dir(dir.join("old")).unwrap();
+    std::fs::copy(fixture("check4.html"), dir.join("old/inner.html")).unwrap();
+    let script = format!(
+        "2\nuser@example.com\npassword123\nupload {}\nreceipts\nexit\n",
+        dir.display()
+    );
+    let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
+    let untouched = std::fs::read_dir(&dir).unwrap().count() == 5
+        && std::fs::read(dir.join("notes.txt")).unwrap() == b"not a receipt";
+    let _ = std::fs::remove_dir_all(&dir);
+    cleanup_db(&db_path);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains(&format!(
+        "Importing 3 files from {} (1 subfolder skipped)\n\
+         {}\n\
+         {}\n\
+         {}\n\
+         \n\
+         3 files: 1 receipt imported, 41 expenses imported, 1 file not imported\n\
+         Converted 40 expenses to USD\n",
+        dir.display(),
+        folder_line("check3.html", "receipt 2026-09-15, 13.76 BYN, 6 items, pending"),
+        folder_line("notes.txt", "not imported: bad request: expected at least 8 columns, got 1"),
+        folder_line("monefy.csv", "41 expenses imported"),
+    )), "{stdout}");
+    assert!(stdout.contains("13.76"), "{stdout}");
+    assert!(!stdout.contains("2026-08-28"), "{stdout}");
+    assert!(untouched, "the folder was changed");
+}
+
+#[tokio::test]
+async fn cli_upload_folder_csv_attaches_the_receipts_before_it() {
+    let (db_url, db_path) = temp_db_url();
+    seed_rate_for(
+        &db_url,
+        chrono::NaiveDate::from_ymd_opt(2026, 9, 15).unwrap(),
+    )
+    .await;
+    let dir = temp_folder();
+    std::fs::copy(fixture("check3.html"), dir.join("check3.html")).unwrap();
+    std::fs::write(
+        dir.join("rows.csv"),
+        "date,account,category,amount,currency,converted amount,currency,description\n\
+         09/15/2026,Payment card,Food,-13.76,BYN,-13.76,BYN,Sosedi\n",
+    )
+    .unwrap();
+    let script = format!(
+        "2\nuser@example.com\npassword123\nupload {}\nreceipts\nexit\n",
+        dir.display()
+    );
+    let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
+    let _ = std::fs::remove_dir_all(&dir);
+    cleanup_db(&db_path);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains(&format!(
+        "Importing 2 files from {}\n\
+         {}\n\
+         {}\n\
+         \n\
+         2 files: 1 receipt imported, 1 expense imported\n\
+         Converted 1 expenses to USD\n",
+        dir.display(),
+        folder_line("check3.html", "receipt 2026-09-15, 13.76 BYN, 6 items, pending"),
+        folder_line("rows.csv", "1 expense imported, 1 pending receipt attached"),
+    )), "{stdout}");
+    assert!(stdout.contains("No pending receipts."), "{stdout}");
+}
+
+#[test]
+fn cli_upload_folder_missing() {
+    let script = "2\nuser@example.com\npassword123\nupload /nonexistent/dir\nexit\n";
+    let (stdout, _stderr, code) = run_cli(&["cli"], script);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains(
+        "Error: bad request: cannot read '/nonexistent/dir': No such file or directory (os error 2)"
+    ), "{stdout}");
+}
+
+#[test]
+fn cli_upload_folder_empty() {
+    let dir = temp_folder();
+    std::fs::create_dir(dir.join("sub")).unwrap();
+    let script = format!(
+        "2\nuser@example.com\npassword123\nupload {}\nexit\n",
+        dir.display()
+    );
+    let (stdout, _stderr, code) = run_cli(&["cli"], &script);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains(&format!(
+        "No files to import in '{}' (1 subfolder skipped).",
+        dir.display()
+    )), "{stdout}");
+}
+
+#[test]
+#[ignore = "needs the built detally-ocr engine (macOS)"]
+fn live_ocr_cli_upload_folder_photo() {
+    let dir = temp_folder();
+    std::fs::copy(fixture("check_photo.png"), dir.join("check_photo.png")).unwrap();
+    std::fs::write(dir.join("notes.txt"), "not a receipt").unwrap();
+    let script = format!(
+        "2\nuser@example.com\npassword123\nupload {}\nexit\n",
+        dir.display()
+    );
+    let (stdout, _stderr, code) = run_cli(&["cli"], &script);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains(&format!(
+        "Importing 2 files from {}\n\
+         {}\n\
+         {}\n\
+         \n\
+         2 files: 1 receipt imported, 1 file not imported\n",
+        dir.display(),
+        folder_line("check_photo.png", "receipt 2026-11-02, 11.51 BYN, 4 items, pending"),
+        folder_line("notes.txt", "not imported: bad request: expected at least 8 columns, got 1"),
+    )), "{stdout}");
+}
+
+#[test]
+fn cli_upload_expands_tilde_for_a_folder_and_a_file() {
+    let home = std::env::temp_dir().join(format!("detally_home_{}", uuid::Uuid::new_v4()));
+    let folder = home.join("receipts");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::copy(fixture("check3.html"), folder.join("check3.html")).unwrap();
+    let (db_url, db_path) = temp_db_url();
+    let mut command = cli_command(&["cli"], &db_url);
+    command.env("HOME", &home);
+    let (stdout, _stderr, code) = run_command(
+        command,
+        "2\nuser@example.com\npassword123\nupload ~/receipts\nupload ~/receipts/check3.html\nexit\n",
+    );
+    let _ = std::fs::remove_dir_all(&home);
+    cleanup_db(&db_path);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains(
+        "Importing 1 file from ~/receipts\n\
+         check3.html               receipt 2026-09-15, 13.76 BYN, 6 items, pending\n\
+         \n\
+         1 file: 1 receipt imported\n"
+    ), "{stdout}");
+    assert!(
+        stdout.contains("Receipt already uploaded: 2026-09-15, 13.76 BYN (still pending)"),
+        "{stdout}"
+    );
 }
 
 #[test]

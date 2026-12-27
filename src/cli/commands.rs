@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::iter::Peekable;
+use std::path::{Path, PathBuf};
 use std::str::SplitWhitespace;
 
 use chrono::NaiveDate;
@@ -9,6 +10,7 @@ use crate::common::error::{AppError, AppResult};
 use crate::common::models::{Expense, ReceiptStatus};
 use crate::common::services::analytics_service::{AmountKind, GroupBy};
 use crate::common::services::expense_service::{self, UploadOutcome};
+use crate::common::services::usd_conversion::ConversionReport;
 use crate::common::services::{analytics_service, receipt_service};
 use crate::common::state::AppState;
 
@@ -292,7 +294,153 @@ fn parse_date(value: &str) -> AppResult<NaiveDate> {
     })
 }
 
-pub async fn execute(state: &AppState, user_id: Uuid, command: &Command) -> AppResult<Outcome> {
+const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug, Default)]
+struct FolderFiles {
+    files: Vec<PathBuf>,
+    subfolders: usize,
+}
+
+fn folder_files(dir: &Path) -> std::io::Result<FolderFiles> {
+    let entries = std::fs::read_dir(dir)?;
+    let mut listed = FolderFiles::default();
+    for entry in entries {
+        let path = entry?.path();
+        if path.is_dir() {
+            listed.subfolders += 1;
+        } else if path.is_file() && !is_dot_file(&path) {
+            listed.files.push(path);
+        }
+    }
+    listed.files.sort_by(|a, b| {
+        is_csv(a)
+            .cmp(&is_csv(b))
+            .then_with(|| a.file_name().cmp(&b.file_name()))
+    });
+    Ok(listed)
+}
+
+fn is_dot_file(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+}
+
+fn is_csv(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+}
+
+fn expand_home(path: &str, home: &Path) -> PathBuf {
+    let Some(rest) = path.strip_prefix('~') else {
+        return PathBuf::from(path);
+    };
+    match rest.strip_prefix('/') {
+        Some(relative) => home.join(relative),
+        None if rest.is_empty() => home.to_path_buf(),
+        None => PathBuf::from(path),
+    }
+}
+
+fn local_path(path: &str) -> PathBuf {
+    std::env::home_dir().map_or_else(|| PathBuf::from(path), |home| expand_home(path, &home))
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+}
+
+async fn import_folder(
+    state: &AppState,
+    user_id: Uuid,
+    dir: &Path,
+    shown: &str,
+    progress: &mut dyn FnMut(&str) -> AppResult<()>,
+) -> AppResult<String> {
+    let listed = folder_files(dir)
+        .map_err(|e| AppError::BadRequest(format!("cannot read '{shown}': {e}")))?;
+    if listed.files.is_empty() {
+        return Ok(views::render_folder_header(shown, 0, listed.subfolders));
+    }
+    let total = listed.files.len();
+    progress(&views::render_folder_header(
+        shown,
+        total,
+        listed.subfolders,
+    ))?;
+    let mut report = views::FolderReport {
+        files: total,
+        ..Default::default()
+    };
+    for (index, file) in listed.files.iter().enumerate() {
+        let name = file_name(file);
+        let typed = Path::new(shown).join(&name);
+        match import_file(state, user_id, file, &typed).await {
+            Ok((outcome, conversion)) => {
+                record(&mut report, &outcome, &conversion);
+                progress(&views::folder_file_line(&name, &outcome))?;
+            }
+            Err(e) if matches!(e, AppError::BadRequest(_)) => {
+                report.not_imported += 1;
+                progress(&views::folder_failure_line(&name, &e))?;
+            }
+            Err(e) => {
+                progress(&views::folder_stop_line(&name, index + 1, total))?;
+                return Err(e);
+            }
+        }
+    }
+    progress("")?;
+    Ok(views::render_folder_summary(&report))
+}
+
+async fn import_file(
+    state: &AppState,
+    user_id: Uuid,
+    file: &Path,
+    shown: &Path,
+) -> AppResult<(UploadOutcome, ConversionReport)> {
+    let unreadable =
+        |e: std::io::Error| AppError::BadRequest(format!("cannot read '{}': {e}", shown.display()));
+    let size = std::fs::metadata(file).map_err(unreadable)?.len();
+    if size > MAX_FILE_BYTES {
+        return Err(AppError::BadRequest(format!(
+            "file is larger than {} MiB",
+            MAX_FILE_BYTES / 1024 / 1024
+        )));
+    }
+    let data = std::fs::read(file).map_err(unreadable)?;
+    expense_service::import_bytes(state, user_id, &data).await
+}
+
+fn record(
+    report: &mut views::FolderReport,
+    outcome: &UploadOutcome,
+    conversion: &ConversionReport,
+) {
+    match outcome {
+        UploadOutcome::Receipt(receipt) => match receipt.status {
+            ReceiptStatus::Duplicate => report.duplicates += 1,
+            ReceiptStatus::Attached | ReceiptStatus::Pending => report.receipts += 1,
+        },
+        UploadOutcome::Csv(import) => {
+            report.expenses += import.imported;
+            if import.imported == 0 && import.duplicates > 0 {
+                report.duplicates += 1;
+            }
+        }
+    }
+    report.converted += conversion.converted;
+    report.skipped = conversion.skipped;
+}
+
+pub async fn execute(
+    state: &AppState,
+    user_id: Uuid,
+    command: &Command,
+    progress: &mut dyn FnMut(&str) -> AppResult<()>,
+) -> AppResult<Outcome> {
     match command {
         Command::Upload { path } => {
             // documented routing: only http(s) prefixes are urls, anything else
@@ -301,7 +449,12 @@ pub async fn execute(state: &AppState, user_id: Uuid, command: &Command) -> AppR
             let (outcome, conversion) = if is_url {
                 expense_service::import_url(state, user_id, path).await?
             } else {
-                let data = std::fs::read(path)
+                let local = local_path(path);
+                if local.is_dir() {
+                    let summary = import_folder(state, user_id, &local, path, progress).await?;
+                    return Ok(Outcome::Output(summary));
+                }
+                let data = std::fs::read(&local)
                     .map_err(|e| AppError::BadRequest(format!("cannot read '{path}': {e}")))?;
                 expense_service::import_bytes(state, user_id, &data).await?
             };
@@ -856,12 +1009,420 @@ date,account,category,amount,currency,converted amount,currency,description
         assert!(matches!(parse("quit").unwrap(), Command::Exit));
     }
 
+    struct TempFolder(PathBuf);
+
+    impl TempFolder {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("detally_test_{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &str {
+            self.0.to_str().unwrap()
+        }
+
+        fn write(&self, name: &str, content: &str) {
+            let path = self.0.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+
+        fn mkdir(&self, name: &str) {
+            std::fs::create_dir_all(self.0.join(name)).unwrap();
+        }
+
+        fn copy_fixture(&self, name: &str, fixture: &str) {
+            let path = self.0.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::copy(Path::new("tests/fixtures").join(fixture), path).unwrap();
+        }
+    }
+
+    impl Drop for TempFolder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn names(files: &[PathBuf]) -> Vec<String> {
+        files
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn test_folder_files_lists_files_by_name_csv_last() {
+        let folder = TempFolder::new();
+        for name in ["b.html", "a.txt", "z.CSV", "m.csv", "10.jpg", "9.jpg"] {
+            folder.write(name, "x");
+        }
+        let listed = folder_files(&folder.0).unwrap();
+        assert_eq!(listed.subfolders, 0);
+        assert_eq!(
+            names(&listed.files),
+            ["10.jpg", "9.jpg", "a.txt", "b.html", "m.csv", "z.CSV"]
+        );
+    }
+
+    #[test]
+    fn test_folder_files_skips_dot_files_and_counts_subfolders() {
+        let folder = TempFolder::new();
+        folder.write(".DS_Store", "x");
+        folder.write(".hidden.html", "x");
+        folder.write("a.html", "x");
+        folder.write("sub/inner.html", "x");
+        folder.mkdir("empty");
+        let listed = folder_files(&folder.0).unwrap();
+        assert_eq!(names(&listed.files), ["a.html"]);
+        assert_eq!(listed.subfolders, 2);
+    }
+
+    #[test]
+    fn test_folder_files_missing_folder() {
+        let err = folder_files(Path::new("/nonexistent/dir")).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn test_expand_home() {
+        let home = Path::new("/home/alex");
+        assert_eq!(expand_home("~/receipts", home), Path::new("/home/alex/receipts"));
+        assert_eq!(expand_home("~", home), Path::new("/home/alex"));
+        assert_eq!(expand_home("~/", home), Path::new("/home/alex"));
+        assert_eq!(expand_home("receipts", home), Path::new("receipts"));
+        assert_eq!(expand_home("~alex/receipts", home), Path::new("~alex/receipts"));
+        assert_eq!(expand_home("a~/b", home), Path::new("a~/b"));
+    }
+
+    fn line(name: &str, text: &str) -> String {
+        format!("{name:<24}  {text}")
+    }
+
+    async fn upload_folder(
+        state: &AppState,
+        user_id: Uuid,
+        dir: &str,
+    ) -> (Vec<String>, AppResult<Outcome>) {
+        let lines = std::cell::RefCell::new(Vec::new());
+        let command = parse(&format!("upload {dir}")).unwrap();
+        let result = execute(
+            state,
+            user_id,
+            &command,
+            &mut |text| {
+                lines.borrow_mut().push(text.to_string());
+                Ok(())
+            },
+        )
+        .await;
+        (lines.into_inner(), result)
+    }
+
+    async fn upload_folder_ok(
+        state: &AppState,
+        user_id: Uuid,
+        dir: &str,
+    ) -> (Vec<String>, String) {
+        let (lines, result) = upload_folder(state, user_id, dir).await;
+        match result.unwrap() {
+            Outcome::Output(summary) => (lines, summary),
+            Outcome::Exit => panic!("expected output"),
+        }
+    }
+
+    fn receipts_folder() -> TempFolder {
+        let folder = TempFolder::new();
+        folder.copy_fixture("check3.html", "check3.html");
+        folder.copy_fixture("check4.html", "check4.html");
+        folder.copy_fixture("monefy.csv", "monefy.csv");
+        folder.write("notes.txt", "not a receipt");
+        folder
+    }
+
+    #[tokio::test]
+    async fn test_execute_upload_folder_imports_every_file_csv_last() {
+        let (state, user_id) = registered_state().await;
+        usd_conversion::seed_usd_rates(&state, dec!(2.8230)).await;
+        let folder = receipts_folder();
+        let dir = folder.path();
+        let (lines, summary) = upload_folder_ok(&state, user_id, dir).await;
+        assert_eq!(
+            lines,
+            [
+                format!("Importing 4 files from {dir}"),
+                line("check3.html", "receipt 2026-09-15, 13.76 BYN, 6 items, pending"),
+                line("check4.html", "receipt 2026-08-28, 17.37 BYN, 3 items, pending"),
+                line(
+                    "notes.txt",
+                    "not imported: bad request: expected at least 8 columns, got 1"
+                ),
+                line("monefy.csv", "41 expenses imported"),
+                String::new(),
+            ]
+        );
+        assert!(
+            summary.contains(
+                "4 files: 2 receipts imported, 41 expenses imported, 1 file not imported"
+            ),
+            "{summary}"
+        );
+        assert!(summary.ends_with("Converted 40 expenses to USD"), "{summary}");
+        let receipts = receipt_service::list_pending_receipts(&state, user_id)
+            .await
+            .unwrap();
+        assert_eq!(receipts.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_execute_upload_folder_csv_attaches_the_receipts_before_it() {
+        let (state, user_id) = registered_state().await;
+        usd_conversion::seed_usd_rate(&state, date("2026-09-15"), dec!(2.8230)).await;
+        let folder = TempFolder::new();
+        folder.copy_fixture("check3.html", "check3.html");
+        folder.write("a_rows.csv", SOSEDI_CSV);
+        let dir = folder.path();
+        let (lines, summary) = upload_folder_ok(&state, user_id, dir).await;
+        assert_eq!(
+            lines,
+            [
+                format!("Importing 2 files from {dir}"),
+                line("check3.html", "receipt 2026-09-15, 13.76 BYN, 6 items, pending"),
+                line("a_rows.csv", "1 expense imported, 1 pending receipt attached"),
+                String::new(),
+            ]
+        );
+        assert!(
+            summary.contains("2 files: 1 receipt imported, 1 expense imported"),
+            "{summary}"
+        );
+        assert!(summary.ends_with("Converted 1 expenses to USD"), "{summary}");
+        assert!(receipt_service::list_pending_receipts(&state, user_id)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_execute_upload_folder_skips_dot_files_and_subfolders() {
+        let (state, user_id) = registered_state().await;
+        let folder = TempFolder::new();
+        folder.copy_fixture("check3.html", "check3.html");
+        folder.copy_fixture(".hidden.html", "check4.html");
+        folder.copy_fixture("sub/inner.html", "check4.html");
+        let dir = folder.path();
+        let (lines, summary) = upload_folder_ok(&state, user_id, dir).await;
+        assert_eq!(
+            lines,
+            [
+                format!("Importing 1 file from {dir} (1 subfolder skipped)"),
+                line("check3.html", "receipt 2026-09-15, 13.76 BYN, 6 items, pending"),
+                String::new(),
+            ]
+        );
+        assert!(summary.contains("1 file: 1 receipt imported"), "{summary}");
+        assert_eq!(
+            receipt_service::list_pending_receipts(&state, user_id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn test_execute_upload_folder_twice_reports_duplicates() {
+        let (state, user_id) = registered_state().await;
+        usd_conversion::seed_usd_rates(&state, dec!(2.8230)).await;
+        let folder = receipts_folder();
+        let dir = folder.path();
+        upload_folder_ok(&state, user_id, dir).await;
+        let (lines, summary) = upload_folder_ok(&state, user_id, dir).await;
+        assert_eq!(
+            lines,
+            [
+                format!("Importing 4 files from {dir}"),
+                line(
+                    "check3.html",
+                    "receipt already uploaded: 2026-09-15, 13.76 BYN (still pending)"
+                ),
+                line(
+                    "check4.html",
+                    "receipt already uploaded: 2026-08-28, 17.37 BYN (still pending)"
+                ),
+                line(
+                    "notes.txt",
+                    "not imported: bad request: expected at least 8 columns, got 1"
+                ),
+                line("monefy.csv", "0 expenses imported, 41 duplicates"),
+                String::new(),
+            ]
+        );
+        assert!(
+            summary.contains("4 files: 3 duplicates, 1 file not imported"),
+            "{summary}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_execute_upload_folder_empty_folder() {
+        let (state, user_id) = registered_state().await;
+        let folder = TempFolder::new();
+        let dir = folder.path();
+        let (lines, summary) = upload_folder_ok(&state, user_id, dir).await;
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(summary, format!("No files to import in '{dir}'."));
+
+        folder.mkdir("sub");
+        let (_lines, summary) = upload_folder_ok(&state, user_id, dir).await;
+        assert_eq!(
+            summary,
+            format!("No files to import in '{dir}' (1 subfolder skipped).")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_execute_upload_folder_missing_path_prints_nothing() {
+        let (state, user_id) = registered_state().await;
+        let command = parse("upload /nonexistent/dir").unwrap();
+        let err = execute(&state, user_id, &command, &mut |_| {
+            panic!("a missing path prints no line")
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("cannot read '/nonexistent/dir'"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_execute_upload_folder_lists_an_oversized_file() {
+        let (state, user_id) = registered_state().await;
+        let folder = TempFolder::new();
+        std::fs::File::create(folder.0.join("big.bin"))
+            .unwrap()
+            .set_len(MAX_FILE_BYTES + 1)
+            .unwrap();
+        folder.copy_fixture("check3.html", "check3.html");
+        let dir = folder.path();
+        let (lines, summary) = upload_folder_ok(&state, user_id, dir).await;
+        assert_eq!(
+            lines,
+            [
+                format!("Importing 2 files from {dir}"),
+                line("big.bin", "not imported: bad request: file is larger than 64 MiB"),
+                line("check3.html", "receipt 2026-09-15, 13.76 BYN, 6 items, pending"),
+                String::new(),
+            ]
+        );
+        assert!(
+            summary.contains("2 files: 1 receipt imported, 1 file not imported"),
+            "{summary}"
+        );
+    }
+
+    async fn import_folder_as(
+        state: &AppState,
+        user_id: Uuid,
+        dir: &Path,
+        shown: &str,
+    ) -> (Vec<String>, AppResult<String>) {
+        let lines = std::cell::RefCell::new(Vec::new());
+        let result = import_folder(
+            state,
+            user_id,
+            dir,
+            shown,
+            &mut |text| {
+                lines.borrow_mut().push(text.to_string());
+                Ok(())
+            },
+        )
+        .await;
+        (lines.into_inner(), result)
+    }
+
+    #[tokio::test]
+    async fn test_import_folder_names_the_folder_as_typed() {
+        let (state, user_id) = registered_state().await;
+        let (lines, result) =
+            import_folder_as(&state, user_id, Path::new("/nonexistent/dir"), "~/nope").await;
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "bad request: cannot read '~/nope': No such file or directory (os error 2)"
+        );
+
+        let folder = TempFolder::new();
+        let (lines, summary) = import_folder_as(&state, user_id, &folder.0, "~/empty").await;
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(summary.unwrap(), "No files to import in '~/empty'.");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_import_folder_lists_an_unreadable_file_by_the_typed_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let (state, user_id) = registered_state().await;
+        let folder = TempFolder::new();
+        folder.write("a_secret.txt", "x");
+        std::fs::set_permissions(
+            folder.0.join("a_secret.txt"),
+            std::fs::Permissions::from_mode(0o000),
+        )
+        .unwrap();
+        folder.copy_fixture("b_check3.html", "check3.html");
+        let (lines, summary) = import_folder_as(&state, user_id, &folder.0, "~/secret").await;
+        let _ = std::fs::remove_dir_all(&folder.0);
+        assert_eq!(
+            lines,
+            [
+                "Importing 2 files from ~/secret".to_string(),
+                line(
+                    "a_secret.txt",
+                    "not imported: bad request: cannot read '~/secret/a_secret.txt': Permission denied (os error 13)"
+                ),
+                line("b_check3.html", "receipt 2026-09-15, 13.76 BYN, 6 items, pending"),
+                String::new(),
+            ]
+        );
+        assert!(
+            summary.unwrap().contains("2 files: 1 receipt imported, 1 file not imported"),
+        );
+    }
+
+    #[tokio::test]
+    async fn test_execute_upload_folder_stops_on_a_system_error() {
+        let (state, user_id) = registered_state().await;
+        let folder = TempFolder::new();
+        folder.write("a_notes.txt", "not a receipt");
+        folder.copy_fixture("b_check3.html", "check3.html");
+        folder.copy_fixture("c_check4.html", "check4.html");
+        let dir = folder.path();
+        state.pool.close().await;
+        let (lines, result) = upload_folder(&state, user_id, dir).await;
+        assert_eq!(
+            lines,
+            [
+                format!("Importing 3 files from {dir}"),
+                line(
+                    "a_notes.txt",
+                    "not imported: bad request: expected at least 8 columns, got 1"
+                ),
+                "Stopped at 'b_check3.html' (file 2 of 3).".to_string(),
+            ]
+        );
+        assert!(matches!(result, Err(AppError::Database(_))), "{result:?}");
+    }
+
     #[tokio::test]
     async fn test_execute_upload_fixture() {
         let (state, user_id) = registered_state().await;
         usd_conversion::seed_usd_rates(&state, dec!(2.8230)).await;
         let cmd = parse("upload tests/fixtures/monefy.csv").unwrap();
-        match execute(&state, user_id, &cmd).await.unwrap() {
+        match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.contains("Imported 41 expenses"));
                 assert!(text.contains("Converted 40 expenses to USD"));
@@ -875,8 +1436,8 @@ date,account,category,amount,currency,converted amount,currency,description
         let (state, user_id) = registered_state().await;
         usd_conversion::seed_usd_rates(&state, dec!(2.8230)).await;
         let cmd = parse("upload tests/fixtures/monefy.csv").unwrap();
-        execute(&state, user_id, &cmd).await.unwrap();
-        match execute(&state, user_id, &cmd).await.unwrap() {
+        execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap();
+        match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.contains("Imported 0 expenses"));
                 assert!(text.contains("Skipped 41 duplicates (already imported)"));
@@ -889,7 +1450,7 @@ date,account,category,amount,currency,converted amount,currency,description
     async fn test_execute_upload_receipt_fixture() {
         let (state, user_id) = registered_state().await;
         let cmd = parse("upload tests/fixtures/check.pdf").unwrap();
-        match execute(&state, user_id, &cmd).await.unwrap() {
+        match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.contains(
                     "No matching expense for receipt 2026-11-02, 11.51 BYN — saved as pending, will attach when the CSV row is imported"
@@ -916,7 +1477,7 @@ date,account,category,amount,currency,converted amount,currency,description
             .await
             .unwrap();
         let cmd = parse("upload tests/fixtures/check.pdf").unwrap();
-        match execute(&state, user_id, &cmd).await.unwrap() {
+        match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.contains(
                     "Receipt 2026-11-02, 11.51 BYN, 4 items attached to matching expense"
@@ -930,8 +1491,8 @@ date,account,category,amount,currency,converted amount,currency,description
     async fn test_execute_upload_receipt_twice_reports_duplicate() {
         let (state, user_id) = registered_state().await;
         let cmd = parse("upload tests/fixtures/check.pdf").unwrap();
-        execute(&state, user_id, &cmd).await.unwrap();
-        match execute(&state, user_id, &cmd).await.unwrap() {
+        execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap();
+        match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(
                     text.contains("Receipt already uploaded: 2026-11-02, 11.51 BYN (still pending)")
@@ -960,7 +1521,7 @@ date,account,category,amount,currency,converted amount,currency,description
     #[tokio::test]
     async fn test_execute_unconverted_empty() {
         let (state, user_id) = registered_state().await;
-        match execute(&state, user_id, &Command::Unconverted).await.unwrap() {
+        match execute(&state, user_id, &Command::Unconverted, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => assert_eq!(text, "No unconverted expenses."),
             Outcome::Exit => panic!("expected output"),
         }
@@ -971,7 +1532,7 @@ date,account,category,amount,currency,converted amount,currency,description
         let (state, user_id) = registered_state().await;
         import_converted(&state, user_id, OVERVIEW_CSV).await;
 
-        match execute(&state, user_id, &Command::Unconverted).await.unwrap() {
+        match execute(&state, user_id, &Command::Unconverted, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => assert_eq!(text, "No unconverted expenses."),
             Outcome::Exit => panic!("expected output"),
         }
@@ -982,7 +1543,7 @@ date,account,category,amount,currency,converted amount,currency,description
         let (state, user_id) = registered_state().await;
         import_unconverted(&state, user_id, MIXED_CSV).await;
 
-        match execute(&state, user_id, &Command::Unconverted).await.unwrap() {
+        match execute(&state, user_id, &Command::Unconverted, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.contains("Date"));
                 assert!(text.contains("Amount"));
@@ -1009,7 +1570,7 @@ date,account,category,amount,currency,converted amount,currency,description
     async fn test_execute_upload_html_fixture() {
         let (state, user_id) = registered_state().await;
         let cmd = parse("upload tests/fixtures/check3.html").unwrap();
-        match execute(&state, user_id, &cmd).await.unwrap() {
+        match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.contains(
                     "No matching expense for receipt 2026-09-15, 13.76 BYN — saved as pending, will attach when the CSV row is imported"
@@ -1022,7 +1583,7 @@ date,account,category,amount,currency,converted amount,currency,description
     #[tokio::test]
     async fn test_execute_receipts_command_empty() {
         let (state, user_id) = registered_state().await;
-        match execute(&state, user_id, &Command::Receipts).await.unwrap() {
+        match execute(&state, user_id, &Command::Receipts, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => assert_eq!(text, "No pending receipts."),
             Outcome::Exit => panic!("expected output"),
         }
@@ -1032,8 +1593,8 @@ date,account,category,amount,currency,converted amount,currency,description
     async fn test_execute_receipts_command_lists_pending() {
         let (state, user_id) = registered_state().await;
         let cmd = parse("upload tests/fixtures/check.pdf").unwrap();
-        execute(&state, user_id, &cmd).await.unwrap();
-        match execute(&state, user_id, &Command::Receipts).await.unwrap() {
+        execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap();
+        match execute(&state, user_id, &Command::Receipts, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.contains("2026-11-02"));
                 assert!(text.contains("11.51"));
@@ -1047,7 +1608,7 @@ date,account,category,amount,currency,converted amount,currency,description
     async fn test_execute_upload_missing_file() {
         let (state, user_id) = registered_state().await;
         let cmd = parse("upload /nonexistent/x.csv").unwrap();
-        let err = execute(&state, user_id, &cmd).await.unwrap_err();
+        let err = execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap_err();
         assert!(err.to_string().contains("cannot read"));
     }
 
@@ -1055,7 +1616,7 @@ date,account,category,amount,currency,converted amount,currency,description
     async fn test_execute_upload_non_http_prefix_is_read_as_path() {
         let (state, user_id) = registered_state().await;
         let cmd = parse("upload file:///nonexistent/x.html").unwrap();
-        let err = execute(&state, user_id, &cmd).await.unwrap_err();
+        let err = execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap_err();
         assert!(err.to_string().contains("cannot read"));
     }
 
@@ -1063,7 +1624,7 @@ date,account,category,amount,currency,converted amount,currency,description
     async fn test_execute_stats_empty() {
         let (state, user_id) = registered_state().await;
         let cmd = parse("stats").unwrap();
-        match execute(&state, user_id, &cmd).await.unwrap() {
+        match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
                 assert_eq!(text, "No expenses found for the selected period.")
             }
@@ -1079,7 +1640,7 @@ date,account,category,amount,currency,converted amount,currency,description
             .unwrap();
 
         let cmd = parse("stats native").unwrap();
-        match execute(&state, user_id, &cmd).await.unwrap() {
+        match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.contains("100.00 BYN"));
                 assert!(text.contains("80.00 BYN"));
@@ -1100,7 +1661,7 @@ date,account,category,amount,currency,converted amount,currency,description
             .unwrap();
 
         let cmd = parse("stats native from 2026-05-01 to 2026-05-31").unwrap();
-        match execute(&state, user_id, &cmd).await.unwrap() {
+        match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.contains("30.00 BYN"));
                 assert!(!text.contains("50.00"));
@@ -1115,7 +1676,7 @@ date,account,category,amount,currency,converted amount,currency,description
         import_converted(&state, user_id, OVERVIEW_CSV).await;
 
         let cmd = parse("stats").unwrap();
-        match execute(&state, user_id, &cmd).await.unwrap() {
+        match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.starts_with("Total income"));
                 assert!(text.contains("40.00 USD"));
@@ -1134,7 +1695,7 @@ date,account,category,amount,currency,converted amount,currency,description
         import_converted(&state, user_id, OVERVIEW_CSV).await;
 
         let cmd = parse("stats native").unwrap();
-        match execute(&state, user_id, &cmd).await.unwrap() {
+        match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.contains("100.00 BYN"));
                 assert!(text.contains("80.00 BYN"));
@@ -1153,7 +1714,7 @@ date,account,category,amount,currency,converted amount,currency,description
         import_converted(&state, user_id, MIXED_CSV).await;
 
         let cmd = parse("stats").unwrap();
-        match execute(&state, user_id, &cmd).await.unwrap() {
+        match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.starts_with("(1 expense excluded, no USD amount)\n\n"));
                 assert!(text.contains("20.00 USD"));
@@ -1169,7 +1730,7 @@ date,account,category,amount,currency,converted amount,currency,description
         import_unconverted(&state, user_id, OVERVIEW_CSV).await;
 
         let cmd = parse("stats").unwrap();
-        match execute(&state, user_id, &cmd).await.unwrap() {
+        match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.starts_with(
                     "(3 expenses excluded, no USD amount)\n\n"
@@ -1189,7 +1750,7 @@ date,account,category,amount,currency,converted amount,currency,description
         import_converted(&state, user_id, MIXED_CSV).await;
 
         let cmd = parse("stats native").unwrap();
-        match execute(&state, user_id, &cmd).await.unwrap() {
+        match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.starts_with(
                     "Mixed currencies (BYN, EUR): showing USD conversion (1 expense excluded, no USD amount)\n\n"
@@ -1208,7 +1769,7 @@ date,account,category,amount,currency,converted amount,currency,description
         import_converted(&state, user_id, OVERVIEW_CSV).await;
 
         let cmd = parse("stats timeline").unwrap();
-        match execute(&state, user_id, &cmd).await.unwrap() {
+        match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.starts_with("Period"));
                 assert!(text.contains("2026-04"));
@@ -1234,7 +1795,7 @@ date,account,category,amount,currency,converted amount,currency,description
 
     async fn run(state: &AppState, user_id: Uuid, line: &str) -> String {
         let cmd = parse(line).unwrap();
-        match execute(state, user_id, &cmd).await.unwrap() {
+        match execute(state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => text,
             Outcome::Exit => panic!("expected output"),
         }
@@ -1368,12 +1929,12 @@ date,account,category,amount,currency,converted amount,currency,description
     #[tokio::test]
     async fn test_execute_help_and_exit() {
         let (state, user_id) = registered_state().await;
-        match execute(&state, user_id, &Command::Help).await.unwrap() {
+        match execute(&state, user_id, &Command::Help, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => assert!(text.contains("upload")),
             Outcome::Exit => panic!("expected output"),
         }
         assert!(matches!(
-            execute(&state, user_id, &Command::Exit).await.unwrap(),
+            execute(&state, user_id, &Command::Exit, &mut |_| Ok(())).await.unwrap(),
             Outcome::Exit
         ));
     }

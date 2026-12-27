@@ -37,7 +37,9 @@ pub(crate) async fn run(io: &mut dyn LineIo, state: AppState) -> AppResult<()> {
             }
         };
 
-        match commands::execute(&state, user.id, &command).await {
+        let result =
+            commands::execute(&state, user.id, &command, &mut |text| write_line(io, text)).await;
+        match result {
             Ok(Outcome::Output(text)) => write_line(io, &text)?,
             Ok(Outcome::Exit) => break,
             Err(e) => write_error(io, &e)?,
@@ -227,6 +229,43 @@ mod tests {
         assert!(out.contains("Imported 41 expenses from tests/fixtures/monefy.csv"));
         assert!(out.contains("Converted 40 expenses to USD"));
         assert!(out.contains("Total income"));
+        assert!(out.contains("Bye!"));
+    }
+
+    #[tokio::test]
+    async fn test_register_upload_folder_prints_each_file_then_the_summary() {
+        let dir = std::env::temp_dir().join(format!("detally_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for fixture in ["check3.html", "check4.html", "monefy.csv"] {
+            std::fs::copy(format!("tests/fixtures/{fixture}"), dir.join(fixture)).unwrap();
+        }
+        std::fs::write(dir.join("notes.txt"), "not a receipt").unwrap();
+        let out = run_script(&format!(
+            "2\nnew@example.com\npassword123\nupload {}\nexit\n",
+            dir.display()
+        ))
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+        let line = |name: &str, text: &str| format!("{name:<24}  {text}");
+        let expected = format!(
+            "Importing 4 files from {}\n\
+             {}\n\
+             {}\n\
+             {}\n\
+             {}\n\
+             \n\
+             4 files: 2 receipts imported, 41 expenses imported, 1 file not imported\n\
+             Converted 40 expenses to USD\n",
+            dir.display(),
+            line("check3.html", "receipt 2026-09-15, 13.76 BYN, 6 items, pending"),
+            line("check4.html", "receipt 2026-08-28, 17.37 BYN, 3 items, pending"),
+            line(
+                "notes.txt",
+                "not imported: bad request: expected at least 8 columns, got 1"
+            ),
+            line("monefy.csv", "41 expenses imported"),
+        );
+        assert!(out.contains(&expected), "{out}");
         assert!(out.contains("Bye!"));
     }
 
