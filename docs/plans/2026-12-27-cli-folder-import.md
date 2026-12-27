@@ -77,8 +77,8 @@ To resume, continue at the first unchecked box. Each step is test first, then th
 - [x] 3. `commands.rs`: the `progress` parameter, the folder arm, the stop rule. Tests with a temporary folder built from `tests/fixtures`: every file in order, CSV last and attaching the receipts before it, a failed file and the batch going on, dot-files and subfolders skipped, an oversized file (a sparse file), an empty folder, a second run with duplicates, and a stop on a closed pool (a bad file is listed, the next file stops, the last is never reached).
 - [x] 4. `session.rs`: pass the writer as `progress`. A script test checks that the lines come out in order, in one reply.
 - [x] 5. The help text and its test, `README.md`, `CLAUDE.md`.
-- [ ] 6. `tests/cli_tests.rs`: the same cases through the real binary, plus `live_ocr_cli_upload_folder_photo` (`#[ignore]`, needs the engine).
-- [ ] 7. A manual run on a throwaway database: `DATABASE_URL=sqlite:/tmp/<name>.db cargo run -- cli`, with a temporary folder of public fixtures (PDF, HTML, a photo), a junk file and a subfolder.
+- [x] 6. `tests/cli_tests.rs`: the same cases through the real binary, plus `live_ocr_cli_upload_folder_photo` (`#[ignore]`, needs the engine).
+- [x] 7. A manual run on a throwaway database: `DATABASE_URL=sqlite:/tmp/<name>.db cargo run -- cli`, with a temporary folder of public fixtures (PDF, HTML, a photo), a junk file and a subfolder.
 - [ ] 8. `cargo clippy`, `cargo test`, `cargo test ocr -- --ignored`.
 - [ ] 9. Move the plan to `docs/plans/completed/`, push, open the PR.
 
