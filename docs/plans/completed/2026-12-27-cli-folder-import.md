@@ -63,7 +63,7 @@ Converted 41 expenses to USD
   - The 28 calls of `execute` in the tests get `&mut |_| Ok(())`.
 - `src/cli/session.rs`: the loop passes `&mut |text| write_line(io, text)` to `execute`. The `match` on the result stays.
 - `src/cli/views.rs`: `FolderReport` with the counts, `folder_file_line`, `render_folder_header`, `render_folder_summary`. The `upload` line of `render_help` says that a folder works.
-- `tests/cli_tests.rs`: five offline tests and one ignored live test with a photo.
+- `tests/cli_tests.rs`: five offline tests (every file in order, a subfolder and a dot-file skipped; CSV last, attaching the receipts before it; a missing folder; an empty folder; `~` for a folder and for a file) and one ignored live test with a photo.
 - `README.md`: the `upload` row of "CLI Mode" and the sample above. `CLAUDE.md`: one line under Architecture and one under CLI Mode.
 - `docs/plans/2026-12-27-cli-folder-import.md`: this plan, the first commit of the branch.
 
@@ -79,8 +79,19 @@ To resume, continue at the first unchecked box. Each step is test first, then th
 - [x] 5. The help text and its test, `README.md`, `CLAUDE.md`.
 - [x] 6. `tests/cli_tests.rs`: the same cases through the real binary, plus `live_ocr_cli_upload_folder_photo` (`#[ignore]`, needs the engine).
 - [x] 7. A manual run on a throwaway database: `DATABASE_URL=sqlite:/tmp/<name>.db cargo run -- cli`, with a temporary folder of public fixtures (PDF, HTML, a photo), a junk file and a subfolder.
-- [ ] 8. `cargo clippy`, `cargo test`, `cargo test ocr -- --ignored`.
-- [ ] 9. Move the plan to `docs/plans/completed/`, push, open the PR.
+- [x] 8. `cargo clippy`, `cargo test`, `cargo test ocr -- --ignored`.
+- [x] 9. Move the plan to `docs/plans/completed/`, push, open the PR.
+
+## After the review
+
+The whole-branch review found nothing critical or important. One bug was found by a test before it: `upload ~/receipts` answered `cannot read '~/receipts'`, because the folder was found by the expanded path and read by the typed one. `import_folder(dir, shown)` reads `dir` and names `shown`, the path as typed, in every line, an unreadable file's included. The test for `~` was red before the fix.
+
+Left as they are, for the owner to decide:
+
+- A CSV with a header and no rows shows `0 expenses imported` on its line. When it is the only file, the summary says `nothing imported`.
+- Receipts that a CSV attaches while it imports no new expense (`0 expenses imported, 41 duplicates, 1 pending receipt attached`) are on that line only. The summary counts the file as a duplicate.
+- An entry that is neither a file nor a folder (a broken symlink, a socket, a FIFO) is neither read nor listed. Reading a FIFO can block the session, so only `is_file` entries are opened.
+- The unreadable-file test needs a user that is not root.
 
 ## Verification
 
