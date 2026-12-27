@@ -19,7 +19,7 @@ use super::style;
 
 pub fn render_help() -> String {
     let commands = [
-        ("upload <path|url>", "import a Monefy CSV, Euroopt PDF/HTML receipt, receipt photo, or receipt URL"),
+        ("upload <path|url|folder>", "import a Monefy CSV, Euroopt PDF/HTML receipt, receipt photo, receipt URL, or every file in a folder"),
         ("stats [from <date>] [to <date>]", "overview: summary + category breakdown"),
         ("stats summary [from <date>] [to <date>]", "totals"),
         ("stats category [from <date>] [to <date>]", "spending by category"),
@@ -573,7 +573,7 @@ mod tests {
         let expected = format!(
             "\
 Commands:
-  upload <path|url>                                               import a Monefy CSV, Euroopt PDF/HTML receipt, receipt photo, or receipt URL
+  upload <path|url|folder>                                        import a Monefy CSV, Euroopt PDF/HTML receipt, receipt photo, receipt URL, or every file in a folder
   stats [from <date>] [to <date>]                                 overview: summary + category breakdown
   stats summary [from <date>] [to <date>]                         totals
   stats category [from <date>] [to <date>]                        spending by category

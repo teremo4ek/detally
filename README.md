@@ -174,7 +174,7 @@ On start, pick `Login` or `Register`. Registration is CLI-only.
 
 | Command                                    | Description                                                                                              |
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
-| `upload <path\|url>`                       | Import a Monefy CSV or a receipt (PDF or HTML file, photo, or URL)                                       |
+| `upload <path\|url\|folder>`               | Import a Monefy CSV or a receipt (PDF or HTML file, photo, or URL), or every file in a folder            |
 | `stats`                                    | Overview: summary and category breakdown                                                                 |
 | `stats summary / category / account`       | One of these views                                                                                       |
 | `stats timeline [day\|week\|month\|year]`  | Spending over time (default: month)                                                                      |
@@ -189,6 +189,21 @@ On start, pick `Login` or `Register`. Registration is CLI-only.
 | `help` / `exit` / `quit`                   | Show usage, quit                                                                                         |
 
 The CLI uses the same `.env` and `DATABASE_URL` as the server. The data stays in the SQLite database between runs, and no web server is started.
+
+`upload` also takes a folder. Every file directly in it is imported, one line per file; subfolders are skipped. A file that cannot be imported is listed with its reason and the rest go on; a missing tool or a database error stops the batch. The files go by name, `.csv` last, so the receipts are imported before the CSV that matches them. `~` works in a path.
+
+```text
+detally> upload ~/receipts
+Importing 5 files from ~/receipts (2 subfolders skipped)
+check.pdf                 receipt 2026-11-02, 11.51 BYN, 4 items, pending
+check3.html               receipt 2026-09-15, 13.76 BYN, 6 items, pending
+check_photo.png           receipt already uploaded: 2026-11-02, 11.51 BYN (still pending)
+notes.txt                 not imported: bad request: expected at least 8 columns, got 1
+monefy.csv                41 expenses imported
+
+5 files: 2 receipts imported, 41 expenses imported, 1 duplicate, 1 file not imported
+Converted 40 expenses to USD
+```
 
 `stats` shows USD by default and leaves out expenses that have no USD amount yet; a caption says how many. `items` is always in BYN. It lists attached and pending receipts, and pending ones are marked `pending`. A period or a single date cannot be combined with `from`/`to`:
 

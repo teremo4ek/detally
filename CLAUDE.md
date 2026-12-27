@@ -35,7 +35,7 @@ Rules for Claude Code. Only what the code and `README.md` don't say. Endpoints, 
 
 - Errors go through `AppError` (`src/common/error.rs`). Add new variants there. Handlers never return raw library errors.
 - Registration is CLI-only by design. A test checks that there is no web register endpoint.
-- Every import (web upload, URL import, CLI `upload`) goes through `expense_service::import_bytes`. It checks the content in a fixed order: PDF, image (JPEG, PNG, HEIC, WebP), HTML, else Monefy CSV. Keep it free of parsing libraries: PDF text comes from `pdftotext`, HTML `<pre>` is read by hand, photo text from the OCR engine. All three receipt kinds end in `receipt_service::import_receipt_text`.
+- Every import (web upload, URL import, CLI `upload` of a file or of each file in a folder) goes through `expense_service::import_bytes`. It checks the content in a fixed order: PDF, image (JPEG, PNG, HEIC, WebP), HTML, else Monefy CSV. Keep it free of parsing libraries: PDF text comes from `pdftotext`, HTML `<pre>` is read by hand, photo text from the OCR engine. All three receipt kinds end in `receipt_service::import_receipt_text`.
 - The OCR engine is `tools/detally-ocr/detally-ocr` (Swift, macOS Vision), run as a separate program. Its path is fixed at build time (`OCR_PROGRAM`). Its interface is neutral, so another OS can drop its own program at the same path. Keep platform-specific code out of Rust.
 - Project tooling stays inside the project folder: no system installs, nothing on `PATH`. `pdftotext` is the one old exception, not an example to follow.
 - Engine contract: the image comes in on stdin. Text lines go out on stdout, then one `QR <payload>` line per decoded QR code. A failure is a non-zero exit with a message on stderr. The engine must read all of stdin before it writes much: `run_text_extractor` sends the whole input first and reads the output only after that, so an engine that writes earlier can deadlock the upload.
@@ -108,6 +108,8 @@ When a receipt does not parse:
 # CLI Mode
 
 - All session I/O goes through the `LineIo` trait (`src/cli/line_io.rs`): `PlainLineIo` or `EditorLineIo`.
+- `upload <folder>` runs one `import_bytes` per file, `.csv` files last, so the receipts are pending before the CSV that matches them. A `BadRequest` is that file's line and the batch goes on. Any other error stops the batch.
+- `commands::execute` takes a `progress` callback. A folder upload prints each file's line through it when that file is done, because a photo takes seconds. Only the summary comes back as `Outcome::Output`.
 - The editor is used only when both stdin and stdout are TTYs (`should_use_editor`). This keeps scripted runs and tests byte-stable.
 - In a TTY, the login and register prompts use an editor without completion or history.
 - Ctrl-C and Ctrl-D at a prompt exit cleanly. The one exception is the password prompt in a TTY, where Ctrl-C kills the process.
