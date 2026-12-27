@@ -358,13 +358,17 @@ async fn import_folder(
     shown: &str,
     progress: &mut dyn FnMut(&str) -> AppResult<()>,
 ) -> AppResult<String> {
-    let listed =
-        folder_files(dir).map_err(|e| AppError::BadRequest(format!("cannot read '{shown}': {e}")))?;
+    let listed = folder_files(dir)
+        .map_err(|e| AppError::BadRequest(format!("cannot read '{shown}': {e}")))?;
     if listed.files.is_empty() {
         return Ok(views::render_folder_header(shown, 0, listed.subfolders));
     }
     let total = listed.files.len();
-    progress(&views::render_folder_header(shown, total, listed.subfolders))?;
+    progress(&views::render_folder_header(
+        shown,
+        total,
+        listed.subfolders,
+    ))?;
     let mut report = views::FolderReport {
         files: total,
         ..Default::default()
