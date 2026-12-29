@@ -153,7 +153,7 @@ To resume, continue at the first unchecked box. Each step is test first, then th
 
 - [x] 0. Create the issue, the branch, and commit this plan.
 - [x] 1. `views::error_text` and its tests. The two callers. The 16 assertions on the old prefixes follow, and the `usage` message.
-- [ ] 2. The `stats` header and the period in the empty answers of `stats` and `items`.
+- [x] 2. The `stats` header and the period in the empty answers of `stats` and `items`.
 - [ ] 3. Startup. The test for a missing `DATABASE_URL` runs the binary from an empty temporary folder: the project folder holds `.env`, and the binary reads it.
 - [ ] 4. One size limit, with a sparse file of 65 MiB.
 - [ ] 5. The completion rules, as unit tests on `complete_line`.

@@ -171,7 +171,7 @@ pub fn render_pending_receipts(receipts: &[Receipt]) -> String {    let mut line
     lines.join("\n")
 }
 
-fn range_label(from: Option<NaiveDate>, to: Option<NaiveDate>) -> String {
+pub(crate) fn range_label(from: Option<NaiveDate>, to: Option<NaiveDate>) -> String {
     match (from, to) {
         (Some(from), Some(to)) if from == to => from.to_string(),
         (Some(from), Some(to)) => format!("{from} - {to}"),

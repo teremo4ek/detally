@@ -221,7 +221,7 @@ mod tests {
     async fn test_register_stats_exit() {
         let out = run_script("2\nnew@example.com\npassword123\nstats\nexit\n").await;
         assert!(out.contains("Registered and logged in as new@example.com"));
-        assert!(out.contains("No expenses found for the selected period."));
+        assert!(out.contains("No expenses for all dates."));
         assert!(out.contains("Bye!"));
     }
 
@@ -319,7 +319,7 @@ mod tests {
         let out = run_script("3\nstats\nexit\n").await;
         assert!(out.contains("3) Continue as debug user (debug@example.com)"));
         assert!(out.contains("Logged in as debug@example.com"));
-        assert!(out.contains("No expenses found for the selected period."));
+        assert!(out.contains("No expenses for all dates."));
         assert!(out.contains("Bye!"));
     }
 }

@@ -366,7 +366,7 @@ fn cli_debug_user_option() {
     let (stdout, _stderr, code) = run_cli(&["cli"], "3\nstats\nexit\n");
     assert_eq!(code, Some(0));
     assert!(stdout.contains("Logged in as debug@example.com"));
-    assert!(stdout.contains("No expenses found for the selected period."));
+    assert!(stdout.contains("No expenses for all dates."));
 }
 
 #[tokio::test]
@@ -532,7 +532,9 @@ async fn cli_stats_usd_default_with_excluded_caption() {
     let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
     assert_eq!(code, Some(0));
     assert!(stdout.contains("Converted 40 expenses to USD"));
-    assert!(stdout.contains("(1 expense excluded, no USD amount)"));
+    assert!(stdout.contains(
+        "Expenses for all dates\n(1 expense excluded, no USD amount)\n\nTotal income"
+    ));
     assert!(!stdout.contains("All amounts in USD"));
     assert!(stdout.contains("280.90 USD"));
     assert!(stdout.contains("199.47 USD"));
@@ -755,7 +757,7 @@ Items matching \"МОЛОКО\" for all dates
     assert!(replies[5].starts_with("Receipts 2026-09-15\n\n2026-09-15  1 receipt  13.76 BYN\n"), "{stdout}");
     assert!(replies[5].ends_with("1 receipt, 6 items, 13.76 BYN (1 pending, 13.76 BYN)"), "{stdout}");
     assert!(!replies[5].contains("17.37"), "{stdout}");
-    assert_eq!(replies[6], "No receipts found for the selected period.");
+    assert_eq!(replies[6], "No receipts from 2026-10-01.");
     assert!(replies[7].starts_with("Top products matching \"МОЛОКО\" for all dates\n\n"), "{stdout}");
     assert!(replies[7].ends_with("3 products, 7.38 BYN"), "{stdout}");
     assert!(replies[8].find("2026-08-28") < replies[8].find("2026-09-15"), "{stdout}");
@@ -773,7 +775,7 @@ fn cli_items_errors_keep_the_session() {
     assert_eq!(replies[2], "Error: 'top' requires a positive number");
     assert_eq!(replies[3], "Error: 'find' requires text");
     assert_eq!(replies[4], "Error: a period cannot be combined with 'from' or 'to'");
-    assert_eq!(replies[5], "No receipts found for the selected period.");
+    assert_eq!(replies[5], "No receipts for all dates.");
     assert!(replies[6].contains("\n  items"), "{stdout}");
     assert!(replies[6].contains("'stats' and 'items': day, week, month, year, optionally 'last'."), "{stdout}");
     assert!(replies[6].contains("Item amounts are always BYN."), "{stdout}");
@@ -791,6 +793,7 @@ async fn cli_stats_bare_date() {
     let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
     assert_eq!(code, Some(0));
     let replies = command_replies(&stdout);
+    assert!(replies[1].starts_with("Expenses 2026-04-22\n\n"), "{stdout}");
     assert!(replies[1].contains("100.00 BYN"), "{stdout}");
     assert!(replies[1].contains("50.57 BYN"), "{stdout}");
     assert!(replies[1].contains("49.43 BYN"), "{stdout}");
