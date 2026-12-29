@@ -360,6 +360,49 @@ fn cli_unknown_argument_exits_nonzero() {
     assert!(stderr.contains("Unknown argument"));
 }
 
+const USAGE: &str = "Usage: detally [cli]
+
+  (no argument)  start the web server
+  cli            start the interactive CLI
+";
+
+#[test]
+fn cli_help_flags_print_the_usage() {
+    for args in [&["--help"][..], &["-h"][..], &["help"][..]] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_detally"));
+        command.args(args);
+        let (stdout, stderr, code) = run_command(command, "");
+        assert_eq!(code, Some(0), "{args:?}");
+        assert_eq!(stdout, USAGE, "{args:?}");
+        assert!(stderr.is_empty(), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
+fn cli_version_flags_print_the_version() {
+    let version = format!("detally {}\n", env!("CARGO_PKG_VERSION"));
+    for args in [&["--version"][..], &["-V"][..]] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_detally"));
+        command.args(args);
+        let (stdout, stderr, code) = run_command(command, "");
+        assert_eq!(code, Some(0), "{args:?}");
+        assert_eq!(stdout, version, "{args:?}");
+        assert!(stderr.is_empty(), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
+fn cli_without_database_url_prints_a_hint() {
+    let (stdout, stderr, code) = run_command(cli_command(&["cli"], ""), "");
+    assert_eq!(code, Some(1));
+    assert!(stdout.is_empty(), "{stdout}");
+    assert_eq!(
+        stderr,
+        "Error: DATABASE_URL is not set. Copy .env.sample to .env and point DATABASE_URL \
+         to a database outside the repository.\n"
+    );
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn cli_debug_user_option() {
