@@ -67,7 +67,7 @@ pub fn parse_command(line: &str, today: NaiveDate) -> AppResult<Command> {
     match verb {
         "upload" => {
             if rest.is_empty() {
-                return Err(AppError::BadRequest("usage: upload <path|url>".into()));
+                return Err(AppError::BadRequest("usage: upload <path|url|folder>".into()));
             }
             Ok(Command::Upload {
                 path: rest.to_string(),
@@ -711,8 +711,9 @@ date,account,category,amount,currency,converted amount,currency,description
 
     #[test]
     fn test_parse_upload_without_path() {
-        assert!(parse("upload").is_err());
-        assert!(parse("upload   ").is_err());
+        let usage = "bad request: usage: upload <path|url|folder>";
+        assert_eq!(parse("upload").unwrap_err().to_string(), usage);
+        assert_eq!(parse("upload   ").unwrap_err().to_string(), usage);
     }
 
     #[test]
@@ -1156,7 +1157,7 @@ date,account,category,amount,currency,converted amount,currency,description
                 line("check4.html", "receipt 2026-08-28, 17.37 BYN, 3 items, pending"),
                 line(
                     "notes.txt",
-                    "not imported: bad request: expected at least 8 columns, got 1"
+                    "not imported: expected at least 8 columns, got 1"
                 ),
                 line("monefy.csv", "41 expenses imported"),
                 String::new(),
@@ -1253,7 +1254,7 @@ date,account,category,amount,currency,converted amount,currency,description
                 ),
                 line(
                     "notes.txt",
-                    "not imported: bad request: expected at least 8 columns, got 1"
+                    "not imported: expected at least 8 columns, got 1"
                 ),
                 line("monefy.csv", "0 expenses imported, 41 duplicates"),
                 String::new(),
@@ -1312,7 +1313,7 @@ date,account,category,amount,currency,converted amount,currency,description
             lines,
             [
                 format!("Importing 2 files from {dir}"),
-                line("big.bin", "not imported: bad request: file is larger than 64 MiB"),
+                line("big.bin", "not imported: file is larger than 64 MiB"),
                 line("check3.html", "receipt 2026-09-15, 13.76 BYN, 6 items, pending"),
                 String::new(),
             ]
@@ -1382,7 +1383,7 @@ date,account,category,amount,currency,converted amount,currency,description
                 "Importing 2 files from ~/secret".to_string(),
                 line(
                     "a_secret.txt",
-                    "not imported: bad request: cannot read '~/secret/a_secret.txt': Permission denied (os error 13)"
+                    "not imported: cannot read '~/secret/a_secret.txt': Permission denied (os error 13)"
                 ),
                 line("b_check3.html", "receipt 2026-09-15, 13.76 BYN, 6 items, pending"),
                 String::new(),
@@ -1409,7 +1410,7 @@ date,account,category,amount,currency,converted amount,currency,description
                 format!("Importing 3 files from {dir}"),
                 line(
                     "a_notes.txt",
-                    "not imported: bad request: expected at least 8 columns, got 1"
+                    "not imported: expected at least 8 columns, got 1"
                 ),
                 "Stopped at 'b_check3.html' (file 2 of 3).".to_string(),
             ]

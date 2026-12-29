@@ -416,8 +416,18 @@ pub fn folder_file_line(name: &str, outcome: &UploadOutcome) -> String {
     folder_line(name, text)
 }
 
+pub fn error_text(e: &AppError) -> String {
+    match e {
+        AppError::BadRequest(message)
+        | AppError::Validation(message)
+        | AppError::Conflict(message) => message.clone(),
+        AppError::Unauthorized => "wrong email or password".into(),
+        other => other.to_string(),
+    }
+}
+
 pub fn folder_failure_line(name: &str, error: &AppError) -> String {
-    folder_line(name, format!("not imported: {error}"))
+    folder_line(name, format!("not imported: {}", error_text(error)))
 }
 
 pub fn folder_stop_line(name: &str, file: usize, total: usize) -> String {
@@ -1151,12 +1161,52 @@ Amounts are in USD; add 'native' for original currencies. Item amounts are alway
     }
 
     #[test]
+    fn test_error_text_drops_the_web_prefix() {
+        assert_eq!(
+            error_text(&AppError::BadRequest("unknown command".into())),
+            "unknown command"
+        );
+        assert_eq!(
+            error_text(&AppError::Validation("invalid email".into())),
+            "invalid email"
+        );
+        assert_eq!(
+            error_text(&AppError::Conflict("email already registered".into())),
+            "email already registered"
+        );
+        assert_eq!(
+            error_text(&AppError::Unauthorized),
+            "wrong email or password"
+        );
+    }
+
+    #[test]
+    fn test_error_text_keeps_the_prefix_of_a_system_error() {
+        assert_eq!(
+            error_text(&AppError::Internal("disk".into())),
+            "internal error: disk"
+        );
+        assert_eq!(
+            error_text(&AppError::Database("locked".into())),
+            "database error: locked"
+        );
+        assert_eq!(
+            error_text(&AppError::ExternalApi("nbrb".into())),
+            "external api error: nbrb"
+        );
+        assert_eq!(
+            error_text(&AppError::NotFound("expense".into())),
+            "not found: expense"
+        );
+    }
+
+    #[test]
     fn test_folder_failure_and_stop_lines() {
         let error = AppError::BadRequest("expected at least 8 columns, got 1".into());
         assert_eq!(
             folder_failure_line("notes.txt", &error),
             format!(
-                "notes.txt{}not imported: bad request: expected at least 8 columns, got 1",
+                "notes.txt{}not imported: expected at least 8 columns, got 1",
                 " ".repeat(17)
             )
         );

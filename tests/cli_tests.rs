@@ -183,7 +183,7 @@ fn cli_wrong_password_then_register() {
     let script = "1\nuser@example.com\nwrongpass\n2\nuser@example.com\npassword123\nexit\n";
     let (stdout, _stderr, code) = run_cli(&["cli"], script);
     assert_eq!(code, Some(0));
-    assert!(stdout.contains("Error:"));
+    assert!(stdout.contains("Error: wrong email or password"));
     assert!(stdout.contains("Registered and logged in as user@example.com"));
 }
 
@@ -227,7 +227,7 @@ async fn cli_upload_folder_imports_every_file_in_order() {
          Converted 40 expenses to USD\n",
         dir.display(),
         folder_line("check3.html", "receipt 2026-09-15, 13.76 BYN, 6 items, pending"),
-        folder_line("notes.txt", "not imported: bad request: expected at least 8 columns, got 1"),
+        folder_line("notes.txt", "not imported: expected at least 8 columns, got 1"),
         folder_line("monefy.csv", "41 expenses imported"),
     )), "{stdout}");
     assert!(stdout.contains("13.76"), "{stdout}");
@@ -279,7 +279,7 @@ fn cli_upload_folder_missing() {
     let (stdout, _stderr, code) = run_cli(&["cli"], script);
     assert_eq!(code, Some(0));
     assert!(stdout.contains(
-        "Error: bad request: cannot read '/nonexistent/dir': No such file or directory (os error 2)"
+        "Error: cannot read '/nonexistent/dir': No such file or directory (os error 2)"
     ), "{stdout}");
 }
 
@@ -321,7 +321,7 @@ fn live_ocr_cli_upload_folder_photo() {
          2 files: 1 receipt imported, 1 file not imported\n",
         dir.display(),
         folder_line("check_photo.png", "receipt 2026-11-02, 11.51 BYN, 4 items, pending"),
-        folder_line("notes.txt", "not imported: bad request: expected at least 8 columns, got 1"),
+        folder_line("notes.txt", "not imported: expected at least 8 columns, got 1"),
     )), "{stdout}");
 }
 
@@ -768,11 +768,11 @@ fn cli_items_errors_keep_the_session() {
     let (stdout, _stderr, code) = run_cli(&["cli"], script);
     assert_eq!(code, Some(0));
     let replies = command_replies(&stdout);
-    assert_eq!(replies[0], "Error: bad request: 'last' requires a period: day, week, month or year", "{stdout}");
-    assert_eq!(replies[1], "Error: bad request: unknown items option 'native'");
-    assert_eq!(replies[2], "Error: bad request: 'top' requires a positive number");
-    assert_eq!(replies[3], "Error: bad request: 'find' requires text");
-    assert_eq!(replies[4], "Error: bad request: a period cannot be combined with 'from' or 'to'");
+    assert_eq!(replies[0], "Error: 'last' requires a period: day, week, month or year", "{stdout}");
+    assert_eq!(replies[1], "Error: unknown items option 'native'");
+    assert_eq!(replies[2], "Error: 'top' requires a positive number");
+    assert_eq!(replies[3], "Error: 'find' requires text");
+    assert_eq!(replies[4], "Error: a period cannot be combined with 'from' or 'to'");
     assert_eq!(replies[5], "No receipts found for the selected period.");
     assert!(replies[6].contains("\n  items"), "{stdout}");
     assert!(replies[6].contains("'stats' and 'items': day, week, month, year, optionally 'last'."), "{stdout}");
