@@ -49,7 +49,7 @@ Rules for Claude Code. Only what the code and `README.md` don't say. Endpoints, 
 - `cargo test` runs offline and needs no OCR engine.
 - USD: `import_csv` alone never converts. Tests that check USD amounts seed `nbrb_rates` first: `seed_fixture_rates` or `seed_rate` in `tests/common/mod.rs`, or `usd_conversion::seed_usd_rates` or `seed_usd_rate` inside the crate.
 - Photos: tests inject a stub into the private `expense_service::import_bytes_with` instead of running the real engine.
-- CLI tests open the temp database with `db::connect`, then start the real binary with `Command::env("DATABASE_URL", …)`. dotenvy never overrides a variable that is already set.
+- CLI tests open the temp database with `db::connect`, then start the real binary with `Command::env("DATABASE_URL", …)`. dotenvy never overrides a variable that is already set. A test for a missing `DATABASE_URL` sets it to an empty string: unset, the binary reads `.env`.
 - Live tests are `#[ignore]`d:
   - `cargo test --lib nbrb -- --ignored` calls the real NBRB API. Run it when touching NBRB code. A failure there means the API or the network changed, not a regression.
   - `cargo test ocr -- --ignored` runs the real OCR engine (macOS, engine built). Add `--nocapture` to see what was parsed.
@@ -114,3 +114,4 @@ When a receipt does not parse:
 - In a TTY, the login and register prompts use an editor without completion or history.
 - Ctrl-C and Ctrl-D at a prompt exit cleanly. The one exception is the password prompt in a TTY, where Ctrl-C kills the process.
 - Colors (`src/cli/style.rs`) are on only when stdout is a TTY, `NO_COLOR` is unset, and `TERM` is not `dumb`. Tests that depend on colors use `style::lock_style()`.
+- The text of an error shown in the CLI comes from `views::error_text`: it drops the `bad request:` prefix of an input error. Use it for a new message, not `e.to_string()`.

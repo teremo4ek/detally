@@ -190,7 +190,7 @@ On start, pick `Login` or `Register`. Registration is CLI-only.
 
 The CLI uses the same `.env` and `DATABASE_URL` as the server. The data stays in the SQLite database between runs, and no web server is started.
 
-`upload` also takes a folder. Every file directly in it is imported, one line per file; subfolders are skipped. A file that cannot be imported is listed with its reason and the rest go on; a missing tool or a database error stops the batch. The files go by name, `.csv` last, so the receipts are imported before the CSV that matches them. `~` works in a path.
+`upload` also takes a folder. Every file directly in it is imported, one line per file; subfolders are skipped. A file that cannot be imported is listed with its reason and the rest go on; a missing tool or a database error stops the batch. The files go by name, `.csv` last, so the receipts are imported before the CSV that matches them. `~` works in a path. A file is 64 MiB at most, alone or in a folder.
 
 ```text
 detally> upload ~/receipts
@@ -198,7 +198,7 @@ Importing 5 files from ~/receipts (2 subfolders skipped)
 check.pdf                 receipt 2026-11-02, 11.51 BYN, 4 items, pending
 check3.html               receipt 2026-09-15, 13.76 BYN, 6 items, pending
 check_photo.png           receipt already uploaded: 2026-11-02, 11.51 BYN (still pending)
-notes.txt                 not imported: bad request: expected at least 8 columns, got 1
+notes.txt                 not imported: expected at least 8 columns, got 1
 monefy.csv                41 expenses imported
 
 5 files: 2 receipts imported, 41 expenses imported, 1 duplicate, 1 file not imported
@@ -230,6 +230,7 @@ Receipts for all dates
 1 receipt, 4 items, 11.51 BYN
 
 detally> stats
+Expenses for all dates
 (1 expense excluded, no USD amount)
 
 Total income        281.06 USD
@@ -237,15 +238,15 @@ Total expense       203.66 USD
 Net                  77.40 USD
 
 Category                  Amount    Share
-Food                  117.73 USD   57.81%
-Gifts                  27.67 USD   13.59%
-Communications         11.57 USD    5.68%
-Entertainment          11.25 USD    5.52%
-Toiletry                9.72 USD    4.77%
-House                   9.32 USD    4.58%
-Eating out              9.10 USD    4.47%
-Transport               3.74 USD    1.84%
-Bills                   3.56 USD    1.75%
+Food                  117.73 USD   57.81%  ████████████
+Gifts                  27.67 USD   13.59%  ███
+Communications         11.57 USD    5.68%  █
+Entertainment          11.25 USD    5.52%  █
+Toiletry                9.72 USD    4.77%  █
+House                   9.32 USD    4.58%  █
+Eating out              9.10 USD    4.47%  █
+Transport               3.74 USD    1.84%  █
+Bills                   3.56 USD    1.75%  █
 ```
 
 ## Project Structure
