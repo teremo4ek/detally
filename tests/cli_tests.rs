@@ -122,8 +122,11 @@ fn command_replies(stdout: &str) -> Vec<String> {
         .collect()
 }
 
-fn timeline_row(period: &str, income: Decimal, expense: Decimal) -> String {
-    format!("{period:<25}{income:>10.2} USD{expense:>10.2} USD")
+fn timeline_row(period: &str, income: Decimal, expense: Decimal, bar: usize) -> String {
+    format!(
+        "{period:<25}{income:>10.2} USD{expense:>10.2} USD  {}",
+        "█".repeat(bar)
+    )
 }
 
 async fn seed_rate_for(db_url: &str, date: chrono::NaiveDate) {
@@ -622,8 +625,8 @@ async fn cli_stats_timeline_defaults_to_month() {
     assert_eq!(code, Some(0));
     assert!(stdout.contains("(1 expense excluded, no USD amount)"));
     assert!(!stdout.contains("All amounts in USD"));
-    assert!(stdout.contains(&timeline_row("2026-04", dec!(180.65), dec!(135.70))));
-    assert!(stdout.contains(&timeline_row("2026-05", dec!(100.25), dec!(63.77))));
+    assert!(stdout.contains(&timeline_row("2026-04", dec!(180.65), dec!(135.70), 20)));
+    assert!(stdout.contains(&timeline_row("2026-05", dec!(100.25), dec!(63.77), 9)));
     assert!(!stdout.contains("2026-04-22"));
     assert!(!stdout.contains(" - 2026"));
     cleanup_db(&db_path);
@@ -641,7 +644,7 @@ async fn cli_stats_timeline_year_grouping() {
     assert_eq!(code, Some(0));
     assert!(stdout.contains("(1 expense excluded, no USD amount)"));
     assert!(!stdout.contains("All amounts in USD"));
-    assert!(stdout.contains(&timeline_row("2026", dec!(280.90), dec!(199.47))));
+    assert!(stdout.contains(&timeline_row("2026", dec!(280.90), dec!(199.47), 20)));
     assert!(!stdout.contains("2026-04"));
     assert!(!stdout.contains(" - 2026"));
     cleanup_db(&db_path);

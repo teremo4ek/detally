@@ -2,6 +2,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
+use rust_decimal::dec;
+use rust_decimal::prelude::ToPrimitive;
 use uuid::Uuid;
 
 use crate::common::models::{
@@ -101,9 +103,12 @@ pub fn render_categories(rows: &[CategoryBreakdown], currency: &str) -> String {
         "Category", "Amount", "Share"
     ))];
     for row in rows {
-        lines.push(format!(
-            "{:<18}{:>10.2} {}{:>8.2}%",
-            row.category, row.amount, currency, row.percentage
+        lines.push(with_bar(
+            format!(
+                "{:<18}{:>10.2} {}{:>8.2}%",
+                row.category, row.amount, currency, row.percentage
+            ),
+            row.percentage,
         ));
     }
     lines.join("\n")
@@ -128,10 +133,23 @@ pub fn render_timeline(rows: &[TimelinePoint], currency: &str) -> String {
         "{:<25}{:>14}{:>14}",
         "Period", "Income", "Expense"
     ))];
+    let largest = rows
+        .iter()
+        .map(|row| row.expense)
+        .max()
+        .unwrap_or(Decimal::ZERO);
     for row in rows {
-        lines.push(format!(
-            "{:<25}{:>10.2} {}{:>10.2} {}",
-            row.period, row.income, currency, row.expense, currency
+        let share = if largest > Decimal::ZERO {
+            row.expense / largest * dec!(100)
+        } else {
+            Decimal::ZERO
+        };
+        lines.push(with_bar(
+            format!(
+                "{:<25}{:>10.2} {}{:>10.2} {}",
+                row.period, row.income, currency, row.expense, currency
+            ),
+            share,
         ));
     }
     lines.join("\n")
@@ -190,6 +208,27 @@ fn count(n: usize, noun: &str) -> String {
         format!("{n} {noun}")
     } else {
         format!("{n} {noun}s")
+    }
+}
+
+const BAR_CELLS: Decimal = dec!(20);
+
+fn bar(share: Decimal) -> String {
+    if share <= Decimal::ZERO {
+        return String::new();
+    }
+    let cells = (share / dec!(100) * BAR_CELLS)
+        .round()
+        .clamp(Decimal::ONE, BAR_CELLS);
+    "█".repeat(cells.to_usize().unwrap_or_default())
+}
+
+fn with_bar(text: String, share: Decimal) -> String {
+    let bar = bar(share);
+    if bar.is_empty() {
+        text
+    } else {
+        format!("{text}  {bar}")
     }
 }
 
@@ -675,6 +714,74 @@ Amounts are in USD; add 'native' for original currencies. Item amounts are alway
         assert!(out.contains("2026-01-05 - 2026-01-11"));
         assert!(out.contains("100.00 USD"));
         assert!(out.contains("50.00 USD"));
+    }
+
+    #[test]
+    fn test_bar() {
+        assert_eq!(bar(dec!(100)), "█".repeat(20));
+        assert_eq!(bar(dec!(56.98)), "█".repeat(11));
+        assert_eq!(bar(dec!(13.85)), "█".repeat(3));
+        assert_eq!(bar(dec!(0.4)), "█");
+        assert_eq!(bar(dec!(150)), "█".repeat(20));
+        assert_eq!(bar(dec!(0)), "");
+    }
+
+    #[test]
+    fn test_render_categories_with_a_bar() {
+        let rows = vec![
+            CategoryBreakdown {
+                category: "Food".into(),
+                amount: dec!(113.82),
+                percentage: dec!(56.98),
+            },
+            CategoryBreakdown {
+                category: "Gifts".into(),
+                amount: dec!(27.67),
+                percentage: dec!(13.85),
+            },
+        ];
+        assert_eq!(
+            render_categories(&rows, "USD"),
+            "Category                  Amount    Share\n\
+             Food                  113.82 USD   56.98%  ███████████\n\
+             Gifts                  27.67 USD   13.85%  ███"
+        );
+    }
+
+    #[test]
+    fn test_render_timeline_with_a_bar() {
+        let rows = vec![
+            TimelinePoint {
+                period: "2026-04".into(),
+                income: dec!(180.81),
+                expense: dec!(136.01),
+            },
+            TimelinePoint {
+                period: "2026-05".into(),
+                income: dec!(100.25),
+                expense: dec!(63.74),
+            },
+        ];
+        assert_eq!(
+            render_timeline(&rows, "USD"),
+            "Period                           Income       Expense\n\
+             2026-04                      180.81 USD    136.01 USD  ████████████████████\n\
+             2026-05                      100.25 USD     63.74 USD  █████████"
+        );
+    }
+
+    #[test]
+    fn test_render_timeline_without_expenses_has_no_bar() {
+        let rows = vec![TimelinePoint {
+            period: "2026-04".into(),
+            income: dec!(100.25),
+            expense: dec!(0),
+        }];
+        assert_eq!(
+            render_timeline(&rows, "USD"),
+            "Period                           Income       Expense\n\
+             2026-04                      100.25 USD      0.00 USD"
+        );
     }
 
     #[test]
