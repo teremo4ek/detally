@@ -454,9 +454,7 @@ pub async fn execute(
                     let summary = import_folder(state, user_id, &local, path, progress).await?;
                     return Ok(Outcome::Output(summary));
                 }
-                let data = std::fs::read(&local)
-                    .map_err(|e| AppError::BadRequest(format!("cannot read '{path}': {e}")))?;
-                expense_service::import_bytes(state, user_id, &data).await?
+                import_file(state, user_id, &local, Path::new(path)).await?
             };
             let output = match outcome {
                 UploadOutcome::Receipt(receipt) => {
@@ -1621,6 +1619,19 @@ date,account,category,amount,currency,converted amount,currency,description
         let cmd = parse("upload file:///nonexistent/x.html").unwrap();
         let err = execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap_err();
         assert!(err.to_string().contains("cannot read"));
+    }
+
+    #[tokio::test]
+    async fn test_execute_upload_lists_an_oversized_file() {
+        let (state, user_id) = registered_state().await;
+        let folder = TempFolder::new();
+        std::fs::File::create(folder.0.join("big.bin"))
+            .unwrap()
+            .set_len(MAX_FILE_BYTES + 1)
+            .unwrap();
+        let cmd = parse(&format!("upload {}", folder.0.join("big.bin").display())).unwrap();
+        let err = execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap_err();
+        assert_eq!(err.to_string(), "bad request: file is larger than 64 MiB");
     }
 
     #[tokio::test]
