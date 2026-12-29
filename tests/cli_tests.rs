@@ -822,9 +822,10 @@ fn cli_items_errors_keep_the_session() {
     assert_eq!(replies[3], "Error: 'find' requires text");
     assert_eq!(replies[4], "Error: a period cannot be combined with 'from' or 'to'");
     assert_eq!(replies[5], "No receipts for all dates.");
-    assert!(replies[6].contains("\n  items"), "{stdout}");
-    assert!(replies[6].contains("'stats' and 'items': day, week, month, year, optionally 'last'."), "{stdout}");
-    assert!(replies[6].contains("Item amounts are always BYN."), "{stdout}");
+    assert!(replies[6].contains("\n  items [PERIOD]"), "{stdout}");
+    assert!(replies[6].contains("\nPERIOD   day, week, month, year, with 'last' in front"), "{stdout}");
+    assert!(replies[6].contains("\nnative   stats shows USD by default"), "{stdout}");
+    assert!(replies[6].contains("\n\nExamples:\n"), "{stdout}");
     assert_eq!(replies[7], "Bye!");
 }
 

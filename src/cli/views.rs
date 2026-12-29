@@ -21,33 +21,55 @@ use super::style;
 
 pub fn render_help() -> String {
     let commands = [
-        ("upload <path|url|folder>", "import a Monefy CSV, Euroopt PDF/HTML receipt, receipt photo, receipt URL, or every file in a folder"),
-        ("stats [from <date>] [to <date>]", "overview: summary + category breakdown"),
-        ("stats summary [from <date>] [to <date>]", "totals"),
-        ("stats category [from <date>] [to <date>]", "spending by category"),
-        ("stats account [from <date>] [to <date>]", "income/expense by account"),
-        ("stats timeline [day|week|month|year] [from <date>] [to <date>]", "spending over time"),
-        ("items", "receipt items by day and receipt (BYN, pending receipts included)"),
+        (
+            "upload <path|url|folder>",
+            "import a Monefy CSV or a receipt (PDF, HTML, photo, URL), or a folder",
+        ),
+        ("stats [VIEW] [PERIOD]", "overview: totals and spending by category"),
+        ("items [PERIOD]", "receipt items by day and receipt (BYN)"),
         ("items top [N]", "top products by amount spent (default 10)"),
-        ("items find <text>", "receipt lines whose name contains the text; the text is the rest of the line"),
-        ("receipts", "show pending receipts (waiting for a matching CSV import)"),
-        ("unconverted", "show expenses still missing a USD amount"),
+        (
+            "items find <text>",
+            "receipt lines whose name contains the text (the rest of the line)",
+        ),
+        (
+            "receipts",
+            "pending receipts, waiting for a matching expense",
+        ),
+        ("unconverted", "expenses still missing a USD amount"),
         ("help", "show this help"),
         ("exit", "quit"),
     ];
+    let words = [
+        "VIEW     summary, category, account, timeline [day|week|month|year]",
+        "PERIOD   day, week, month, year, with 'last' in front for the previous one ('last month'),",
+        "         or one date, or 'from <date> to <date>'",
+        "native   stats shows USD by default; 'native' gives the original currencies, USD when mixed.",
+        "Dates are YYYY-MM-DD. A period cannot be combined with 'from' or 'to'.",
+    ];
+    let examples = [
+        [
+            "stats last month",
+            "stats account native",
+            "stats timeline week",
+        ],
+        ["items top 5", "items find молоко", "upload ~/receipts"],
+    ];
+
     let mut lines = vec![style::bold("Commands:")];
     for (name, desc) in commands {
+        let padded = format!("{name:<25}");
         let verb = name.split(' ').next().unwrap_or(name);
-        let rest = &name[verb.len()..];
-        lines.push(format!(
-            "  {}{}  {}",
-            style::bold(verb),
-            format_args!("{:<width$}", rest, width = 62 - verb.len()),
-            desc
-        ));
+        let (verb, rest) = padded.split_at(verb.len());
+        lines.push(format!("  {}{rest}  {desc}", style::bold(verb)));
     }
-    lines.push("Dates are YYYY-MM-DD, or a period for 'stats' and 'items': day, week, month, year, optionally 'last'.".into());
-    lines.push("Amounts are in USD; add 'native' for original currencies. Item amounts are always BYN.".into());
+    lines.push(String::new());
+    lines.extend(words.map(String::from));
+    lines.push(String::new());
+    lines.push(style::bold("Examples:"));
+    for row in examples {
+        lines.push(format!("  {:<21}{:<25}{}", row[0], row[1], row[2]));
+    }
     lines.join("\n")
 }
 
@@ -615,33 +637,51 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_render_help_matches_legacy_layout() {
-        let _guard = super::super::style::lock_style();
-        let out = render_help();
-        let expected = format!(
-            "\
+    const HELP: &str = "\
 Commands:
-  upload <path|url|folder>                                        import a Monefy CSV, Euroopt PDF/HTML receipt, receipt photo, receipt URL, or every file in a folder
-  stats [from <date>] [to <date>]                                 overview: summary + category breakdown
-  stats summary [from <date>] [to <date>]                         totals
-  stats category [from <date>] [to <date>]                        spending by category
-  stats account [from <date>] [to <date>]                         income/expense by account
-  stats timeline [day|week|month|year] [from <date>] [to <date>]  spending over time
-  items{}  receipt items by day and receipt (BYN, pending receipts included)
-  items top [N]{}  top products by amount spent (default 10)
-  items find <text>{}  receipt lines whose name contains the text; the text is the rest of the line
-  receipts                                                        show pending receipts (waiting for a matching CSV import)
-  unconverted                                                     show expenses still missing a USD amount
-  help                                                            show this help
-  exit                                                            quit
-Dates are YYYY-MM-DD, or a period for 'stats' and 'items': day, week, month, year, optionally 'last'.
-Amounts are in USD; add 'native' for original currencies. Item amounts are always BYN.",
-            " ".repeat(57),
-            " ".repeat(49),
-            " ".repeat(45)
+  upload <path|url|folder>   import a Monefy CSV or a receipt (PDF, HTML, photo, URL), or a folder
+  stats [VIEW] [PERIOD]      overview: totals and spending by category
+  items [PERIOD]             receipt items by day and receipt (BYN)
+  items top [N]              top products by amount spent (default 10)
+  items find <text>          receipt lines whose name contains the text (the rest of the line)
+  receipts                   pending receipts, waiting for a matching expense
+  unconverted                expenses still missing a USD amount
+  help                       show this help
+  exit                       quit
+
+VIEW     summary, category, account, timeline [day|week|month|year]
+PERIOD   day, week, month, year, with 'last' in front for the previous one ('last month'),
+         or one date, or 'from <date> to <date>'
+native   stats shows USD by default; 'native' gives the original currencies, USD when mixed.
+Dates are YYYY-MM-DD. A period cannot be combined with 'from' or 'to'.
+
+Examples:
+  stats last month     stats account native     stats timeline week
+  items top 5          items find молоко        upload ~/receipts";
+
+    #[test]
+    fn test_render_help() {
+        let _guard = style::lock_style();
+        let out = render_help();
+        assert_eq!(out, HELP);
+        assert!(
+            out.lines().all(|line| line.chars().count() <= 100),
+            "{out}"
         );
-        assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn test_render_help_is_bold_when_colored() {
+        let _guard = style::lock_style();
+        style::set_for_test(true);
+        let out = render_help();
+        style::set_for_test(false);
+        assert!(out.starts_with("\x1b[1mCommands:\x1b[0m\n"), "{out}");
+        assert!(
+            out.contains("\n  \x1b[1mstats\x1b[0m [VIEW] [PERIOD]      overview"),
+            "{out}"
+        );
+        assert!(out.contains("\n\n\x1b[1mExamples:\x1b[0m\n"), "{out}");
     }
 
     #[test]

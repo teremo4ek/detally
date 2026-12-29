@@ -158,7 +158,7 @@ To resume, continue at the first unchecked box. Each step is test first, then th
 - [x] 4. One size limit, with a sparse file of 65 MiB.
 - [x] 5. The completion rules, as unit tests on `complete_line`.
 - [x] 6. Bars (taste).
-- [ ] 7. Help (taste), with a test on the whole output.
+- [x] 7. Help (taste), with a test on the whole output.
 - [ ] 8. `README.md`: the `stats` and folder samples, one sentence for the size limit. `CLAUDE.md`.
 - [ ] 9. A manual run on a throwaway database, then `cargo clippy` and `cargo test`. Move the plan to `docs/plans/completed/`, push, open the PR.
 
