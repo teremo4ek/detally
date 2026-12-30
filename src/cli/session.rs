@@ -10,6 +10,7 @@ use crate::common::state::AppState;
 use super::commands::{self, Outcome};
 use super::line_io::LineIo;
 use super::style;
+use super::views;
 
 pub(crate) async fn run(io: &mut dyn LineIo, state: AppState) -> AppResult<()> {
     write_line(io, "Detally CLI")?;
@@ -185,7 +186,11 @@ fn write_line(io: &mut dyn LineIo, text: &str) -> AppResult<()> {
 }
 
 fn write_error(io: &mut dyn LineIo, e: &AppError) -> AppResult<()> {
-    io.write_line(&format!("{} {e}", style::red("Error:")))
+    io.write_line(&format!(
+        "{} {}",
+        style::red("Error:"),
+        views::error_text(e)
+    ))
 }
 
 #[cfg(test)]
@@ -216,7 +221,7 @@ mod tests {
     async fn test_register_stats_exit() {
         let out = run_script("2\nnew@example.com\npassword123\nstats\nexit\n").await;
         assert!(out.contains("Registered and logged in as new@example.com"));
-        assert!(out.contains("No expenses found for the selected period."));
+        assert!(out.contains("No expenses for all dates."));
         assert!(out.contains("Bye!"));
     }
 
@@ -261,7 +266,7 @@ mod tests {
             line("check4.html", "receipt 2026-08-28, 17.37 BYN, 3 items, pending"),
             line(
                 "notes.txt",
-                "not imported: bad request: expected at least 8 columns, got 1"
+                "not imported: expected at least 8 columns, got 1"
             ),
             line("monefy.csv", "41 expenses imported"),
         );
@@ -289,7 +294,7 @@ mod tests {
         let out =
             run_script("1\nnew@example.com\nwrongpass\n2\nnew@example.com\npassword123\nexit\n")
                 .await;
-        assert!(out.contains("Error:"));
+        assert!(out.contains("Error: wrong email or password"));
         assert!(out.contains("Registered and logged in as new@example.com"));
     }
 
@@ -314,7 +319,7 @@ mod tests {
         let out = run_script("3\nstats\nexit\n").await;
         assert!(out.contains("3) Continue as debug user (debug@example.com)"));
         assert!(out.contains("Logged in as debug@example.com"));
-        assert!(out.contains("No expenses found for the selected period."));
+        assert!(out.contains("No expenses for all dates."));
         assert!(out.contains("Bye!"));
     }
 }

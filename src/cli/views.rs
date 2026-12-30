@@ -2,6 +2,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
+use rust_decimal::dec;
+use rust_decimal::prelude::ToPrimitive;
 use uuid::Uuid;
 
 use crate::common::models::{
@@ -19,33 +21,55 @@ use super::style;
 
 pub fn render_help() -> String {
     let commands = [
-        ("upload <path|url|folder>", "import a Monefy CSV, Euroopt PDF/HTML receipt, receipt photo, receipt URL, or every file in a folder"),
-        ("stats [from <date>] [to <date>]", "overview: summary + category breakdown"),
-        ("stats summary [from <date>] [to <date>]", "totals"),
-        ("stats category [from <date>] [to <date>]", "spending by category"),
-        ("stats account [from <date>] [to <date>]", "income/expense by account"),
-        ("stats timeline [day|week|month|year] [from <date>] [to <date>]", "spending over time"),
-        ("items", "receipt items by day and receipt (BYN, pending receipts included)"),
+        (
+            "upload <path|url|folder>",
+            "import a Monefy CSV or a receipt (PDF, HTML, photo, URL), or a folder",
+        ),
+        ("stats [VIEW] [PERIOD]", "overview: totals and spending by category"),
+        ("items [PERIOD]", "receipt items by day and receipt (BYN)"),
         ("items top [N]", "top products by amount spent (default 10)"),
-        ("items find <text>", "receipt lines whose name contains the text; the text is the rest of the line"),
-        ("receipts", "show pending receipts (waiting for a matching CSV import)"),
-        ("unconverted", "show expenses still missing a USD amount"),
+        (
+            "items find <text>",
+            "receipt lines whose name contains the text (the rest of the line)",
+        ),
+        (
+            "receipts",
+            "pending receipts, waiting for a matching expense",
+        ),
+        ("unconverted", "expenses still missing a USD amount"),
         ("help", "show this help"),
         ("exit", "quit"),
     ];
+    let words = [
+        "VIEW     summary, category, account, timeline [day|week|month|year]",
+        "PERIOD   day, week, month, year, with 'last' in front for the previous one ('last month'),",
+        "         or one date, or 'from <date> to <date>'",
+        "native   stats shows USD by default; 'native' gives the original currencies, USD when mixed.",
+        "Dates are YYYY-MM-DD. A period cannot be combined with 'from' or 'to'.",
+    ];
+    let examples = [
+        [
+            "stats last month",
+            "stats account native",
+            "stats timeline week",
+        ],
+        ["items top 5", "items find молоко", "upload ~/receipts"],
+    ];
+
     let mut lines = vec![style::bold("Commands:")];
     for (name, desc) in commands {
+        let padded = format!("{name:<25}");
         let verb = name.split(' ').next().unwrap_or(name);
-        let rest = &name[verb.len()..];
-        lines.push(format!(
-            "  {}{}  {}",
-            style::bold(verb),
-            format_args!("{:<width$}", rest, width = 62 - verb.len()),
-            desc
-        ));
+        let (verb, rest) = padded.split_at(verb.len());
+        lines.push(format!("  {}{rest}  {desc}", style::bold(verb)));
     }
-    lines.push("Dates are YYYY-MM-DD, or a period for 'stats' and 'items': day, week, month, year, optionally 'last'.".into());
-    lines.push("Amounts are in USD; add 'native' for original currencies. Item amounts are always BYN.".into());
+    lines.push(String::new());
+    lines.extend(words.map(String::from));
+    lines.push(String::new());
+    lines.push(style::bold("Examples:"));
+    for row in examples {
+        lines.push(format!("  {:<21}{:<25}{}", row[0], row[1], row[2]));
+    }
     lines.join("\n")
 }
 
@@ -101,9 +125,12 @@ pub fn render_categories(rows: &[CategoryBreakdown], currency: &str) -> String {
         "Category", "Amount", "Share"
     ))];
     for row in rows {
-        lines.push(format!(
-            "{:<18}{:>10.2} {}{:>8.2}%",
-            row.category, row.amount, currency, row.percentage
+        lines.push(with_bar(
+            format!(
+                "{:<18}{:>10.2} {}{:>8.2}%",
+                row.category, row.amount, currency, row.percentage
+            ),
+            row.percentage,
         ));
     }
     lines.join("\n")
@@ -128,10 +155,23 @@ pub fn render_timeline(rows: &[TimelinePoint], currency: &str) -> String {
         "{:<25}{:>14}{:>14}",
         "Period", "Income", "Expense"
     ))];
+    let largest = rows
+        .iter()
+        .map(|row| row.expense)
+        .max()
+        .unwrap_or(Decimal::ZERO);
     for row in rows {
-        lines.push(format!(
-            "{:<25}{:>10.2} {}{:>10.2} {}",
-            row.period, row.income, currency, row.expense, currency
+        let share = if largest > Decimal::ZERO {
+            row.expense / largest * dec!(100)
+        } else {
+            Decimal::ZERO
+        };
+        lines.push(with_bar(
+            format!(
+                "{:<25}{:>10.2} {}{:>10.2} {}",
+                row.period, row.income, currency, row.expense, currency
+            ),
+            share,
         ));
     }
     lines.join("\n")
@@ -171,7 +211,7 @@ pub fn render_pending_receipts(receipts: &[Receipt]) -> String {    let mut line
     lines.join("\n")
 }
 
-fn range_label(from: Option<NaiveDate>, to: Option<NaiveDate>) -> String {
+pub(crate) fn range_label(from: Option<NaiveDate>, to: Option<NaiveDate>) -> String {
     match (from, to) {
         (Some(from), Some(to)) if from == to => from.to_string(),
         (Some(from), Some(to)) => format!("{from} - {to}"),
@@ -190,6 +230,27 @@ fn count(n: usize, noun: &str) -> String {
         format!("{n} {noun}")
     } else {
         format!("{n} {noun}s")
+    }
+}
+
+const BAR_CELLS: Decimal = dec!(20);
+
+fn bar(share: Decimal) -> String {
+    if share <= Decimal::ZERO {
+        return String::new();
+    }
+    let cells = (share / dec!(100) * BAR_CELLS)
+        .round()
+        .clamp(Decimal::ONE, BAR_CELLS);
+    "█".repeat(cells.to_usize().unwrap_or_default())
+}
+
+fn with_bar(text: String, share: Decimal) -> String {
+    let bar = bar(share);
+    if bar.is_empty() {
+        text
+    } else {
+        format!("{text}  {bar}")
     }
 }
 
@@ -416,8 +477,18 @@ pub fn folder_file_line(name: &str, outcome: &UploadOutcome) -> String {
     folder_line(name, text)
 }
 
+pub fn error_text(e: &AppError) -> String {
+    match e {
+        AppError::BadRequest(message)
+        | AppError::Validation(message)
+        | AppError::Conflict(message) => message.clone(),
+        AppError::Unauthorized => "wrong email or password".into(),
+        other => other.to_string(),
+    }
+}
+
 pub fn folder_failure_line(name: &str, error: &AppError) -> String {
-    folder_line(name, format!("not imported: {error}"))
+    folder_line(name, format!("not imported: {}", error_text(error)))
 }
 
 pub fn folder_stop_line(name: &str, file: usize, total: usize) -> String {
@@ -566,33 +637,51 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_render_help_matches_legacy_layout() {
-        let _guard = super::super::style::lock_style();
-        let out = render_help();
-        let expected = format!(
-            "\
+    const HELP: &str = "\
 Commands:
-  upload <path|url|folder>                                        import a Monefy CSV, Euroopt PDF/HTML receipt, receipt photo, receipt URL, or every file in a folder
-  stats [from <date>] [to <date>]                                 overview: summary + category breakdown
-  stats summary [from <date>] [to <date>]                         totals
-  stats category [from <date>] [to <date>]                        spending by category
-  stats account [from <date>] [to <date>]                         income/expense by account
-  stats timeline [day|week|month|year] [from <date>] [to <date>]  spending over time
-  items{}  receipt items by day and receipt (BYN, pending receipts included)
-  items top [N]{}  top products by amount spent (default 10)
-  items find <text>{}  receipt lines whose name contains the text; the text is the rest of the line
-  receipts                                                        show pending receipts (waiting for a matching CSV import)
-  unconverted                                                     show expenses still missing a USD amount
-  help                                                            show this help
-  exit                                                            quit
-Dates are YYYY-MM-DD, or a period for 'stats' and 'items': day, week, month, year, optionally 'last'.
-Amounts are in USD; add 'native' for original currencies. Item amounts are always BYN.",
-            " ".repeat(57),
-            " ".repeat(49),
-            " ".repeat(45)
+  upload <path|url|folder>   import a Monefy CSV or a receipt (PDF, HTML, photo, URL), or a folder
+  stats [VIEW] [PERIOD]      overview: totals and spending by category
+  items [PERIOD]             receipt items by day and receipt (BYN)
+  items top [N]              top products by amount spent (default 10)
+  items find <text>          receipt lines whose name contains the text (the rest of the line)
+  receipts                   pending receipts, waiting for a matching expense
+  unconverted                expenses still missing a USD amount
+  help                       show this help
+  exit                       quit
+
+VIEW     summary, category, account, timeline [day|week|month|year]
+PERIOD   day, week, month, year, with 'last' in front for the previous one ('last month'),
+         or one date, or 'from <date> to <date>'
+native   stats shows USD by default; 'native' gives the original currencies, USD when mixed.
+Dates are YYYY-MM-DD. A period cannot be combined with 'from' or 'to'.
+
+Examples:
+  stats last month     stats account native     stats timeline week
+  items top 5          items find молоко        upload ~/receipts";
+
+    #[test]
+    fn test_render_help() {
+        let _guard = style::lock_style();
+        let out = render_help();
+        assert_eq!(out, HELP);
+        assert!(
+            out.lines().all(|line| line.chars().count() <= 100),
+            "{out}"
         );
-        assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn test_render_help_is_bold_when_colored() {
+        let _guard = style::lock_style();
+        style::set_for_test(true);
+        let out = render_help();
+        style::set_for_test(false);
+        assert!(out.starts_with("\x1b[1mCommands:\x1b[0m\n"), "{out}");
+        assert!(
+            out.contains("\n  \x1b[1mstats\x1b[0m [VIEW] [PERIOD]      overview"),
+            "{out}"
+        );
+        assert!(out.contains("\n\n\x1b[1mExamples:\x1b[0m\n"), "{out}");
     }
 
     #[test]
@@ -665,6 +754,74 @@ Amounts are in USD; add 'native' for original currencies. Item amounts are alway
         assert!(out.contains("2026-01-05 - 2026-01-11"));
         assert!(out.contains("100.00 USD"));
         assert!(out.contains("50.00 USD"));
+    }
+
+    #[test]
+    fn test_bar() {
+        assert_eq!(bar(dec!(100)), "█".repeat(20));
+        assert_eq!(bar(dec!(56.98)), "█".repeat(11));
+        assert_eq!(bar(dec!(13.85)), "█".repeat(3));
+        assert_eq!(bar(dec!(0.4)), "█");
+        assert_eq!(bar(dec!(150)), "█".repeat(20));
+        assert_eq!(bar(dec!(0)), "");
+    }
+
+    #[test]
+    fn test_render_categories_with_a_bar() {
+        let rows = vec![
+            CategoryBreakdown {
+                category: "Food".into(),
+                amount: dec!(113.82),
+                percentage: dec!(56.98),
+            },
+            CategoryBreakdown {
+                category: "Gifts".into(),
+                amount: dec!(27.67),
+                percentage: dec!(13.85),
+            },
+        ];
+        assert_eq!(
+            render_categories(&rows, "USD"),
+            "Category                  Amount    Share\n\
+             Food                  113.82 USD   56.98%  ███████████\n\
+             Gifts                  27.67 USD   13.85%  ███"
+        );
+    }
+
+    #[test]
+    fn test_render_timeline_with_a_bar() {
+        let rows = vec![
+            TimelinePoint {
+                period: "2026-04".into(),
+                income: dec!(180.81),
+                expense: dec!(136.01),
+            },
+            TimelinePoint {
+                period: "2026-05".into(),
+                income: dec!(100.25),
+                expense: dec!(63.74),
+            },
+        ];
+        assert_eq!(
+            render_timeline(&rows, "USD"),
+            "Period                           Income       Expense\n\
+             2026-04                      180.81 USD    136.01 USD  ████████████████████\n\
+             2026-05                      100.25 USD     63.74 USD  █████████"
+        );
+    }
+
+    #[test]
+    fn test_render_timeline_without_expenses_has_no_bar() {
+        let rows = vec![TimelinePoint {
+            period: "2026-04".into(),
+            income: dec!(100.25),
+            expense: dec!(0),
+        }];
+        assert_eq!(
+            render_timeline(&rows, "USD"),
+            "Period                           Income       Expense\n\
+             2026-04                      100.25 USD      0.00 USD"
+        );
     }
 
     #[test]
@@ -1151,12 +1308,52 @@ Amounts are in USD; add 'native' for original currencies. Item amounts are alway
     }
 
     #[test]
+    fn test_error_text_drops_the_web_prefix() {
+        assert_eq!(
+            error_text(&AppError::BadRequest("unknown command".into())),
+            "unknown command"
+        );
+        assert_eq!(
+            error_text(&AppError::Validation("invalid email".into())),
+            "invalid email"
+        );
+        assert_eq!(
+            error_text(&AppError::Conflict("email already registered".into())),
+            "email already registered"
+        );
+        assert_eq!(
+            error_text(&AppError::Unauthorized),
+            "wrong email or password"
+        );
+    }
+
+    #[test]
+    fn test_error_text_keeps_the_prefix_of_a_system_error() {
+        assert_eq!(
+            error_text(&AppError::Internal("disk".into())),
+            "internal error: disk"
+        );
+        assert_eq!(
+            error_text(&AppError::Database("locked".into())),
+            "database error: locked"
+        );
+        assert_eq!(
+            error_text(&AppError::ExternalApi("nbrb".into())),
+            "external api error: nbrb"
+        );
+        assert_eq!(
+            error_text(&AppError::NotFound("expense".into())),
+            "not found: expense"
+        );
+    }
+
+    #[test]
     fn test_folder_failure_and_stop_lines() {
         let error = AppError::BadRequest("expected at least 8 columns, got 1".into());
         assert_eq!(
             folder_failure_line("notes.txt", &error),
             format!(
-                "notes.txt{}not imported: bad request: expected at least 8 columns, got 1",
+                "notes.txt{}not imported: expected at least 8 columns, got 1",
                 " ".repeat(17)
             )
         );

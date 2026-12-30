@@ -24,7 +24,11 @@ fn cli_command(args: &[&str], db_url: &str) -> Command {
     command
 }
 
-fn run_command(mut command: Command, script: &str) -> (String, String, Option<i32>) {
+fn run_command(command: Command, script: &str) -> (String, String, Option<i32>) {
+    run_command_bytes(command, script.as_bytes())
+}
+
+fn run_command_bytes(mut command: Command, script: &[u8]) -> (String, String, Option<i32>) {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -33,7 +37,7 @@ fn run_command(mut command: Command, script: &str) -> (String, String, Option<i3
         .unwrap();
 
     let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(script.as_bytes()).unwrap();
+    stdin.write_all(script).unwrap();
     drop(stdin);
 
     let output = child.wait_with_output().unwrap();
@@ -122,8 +126,11 @@ fn command_replies(stdout: &str) -> Vec<String> {
         .collect()
 }
 
-fn timeline_row(period: &str, income: Decimal, expense: Decimal) -> String {
-    format!("{period:<25}{income:>10.2} USD{expense:>10.2} USD")
+fn timeline_row(period: &str, income: Decimal, expense: Decimal, bar: usize) -> String {
+    format!(
+        "{period:<25}{income:>10.2} USD{expense:>10.2} USD  {}",
+        "█".repeat(bar)
+    )
 }
 
 async fn seed_rate_for(db_url: &str, date: chrono::NaiveDate) {
@@ -183,7 +190,7 @@ fn cli_wrong_password_then_register() {
     let script = "1\nuser@example.com\nwrongpass\n2\nuser@example.com\npassword123\nexit\n";
     let (stdout, _stderr, code) = run_cli(&["cli"], script);
     assert_eq!(code, Some(0));
-    assert!(stdout.contains("Error:"));
+    assert!(stdout.contains("Error: wrong email or password"));
     assert!(stdout.contains("Registered and logged in as user@example.com"));
 }
 
@@ -227,7 +234,7 @@ async fn cli_upload_folder_imports_every_file_in_order() {
          Converted 40 expenses to USD\n",
         dir.display(),
         folder_line("check3.html", "receipt 2026-09-15, 13.76 BYN, 6 items, pending"),
-        folder_line("notes.txt", "not imported: bad request: expected at least 8 columns, got 1"),
+        folder_line("notes.txt", "not imported: expected at least 8 columns, got 1"),
         folder_line("monefy.csv", "41 expenses imported"),
     )), "{stdout}");
     assert!(stdout.contains("13.76"), "{stdout}");
@@ -279,7 +286,7 @@ fn cli_upload_folder_missing() {
     let (stdout, _stderr, code) = run_cli(&["cli"], script);
     assert_eq!(code, Some(0));
     assert!(stdout.contains(
-        "Error: bad request: cannot read '/nonexistent/dir': No such file or directory (os error 2)"
+        "Error: cannot read '/nonexistent/dir': No such file or directory (os error 2)"
     ), "{stdout}");
 }
 
@@ -321,7 +328,7 @@ fn live_ocr_cli_upload_folder_photo() {
          2 files: 1 receipt imported, 1 file not imported\n",
         dir.display(),
         folder_line("check_photo.png", "receipt 2026-11-02, 11.51 BYN, 4 items, pending"),
-        folder_line("notes.txt", "not imported: bad request: expected at least 8 columns, got 1"),
+        folder_line("notes.txt", "not imported: expected at least 8 columns, got 1"),
     )), "{stdout}");
 }
 
@@ -360,13 +367,73 @@ fn cli_unknown_argument_exits_nonzero() {
     assert!(stderr.contains("Unknown argument"));
 }
 
+const USAGE: &str = "Usage: detally [cli]
+
+  (no argument)  start the web server
+  cli            start the interactive CLI
+";
+
+#[test]
+fn cli_help_flags_print_the_usage() {
+    for args in [&["--help"][..], &["-h"][..], &["help"][..]] {
+        let (stdout, stderr, code) = run_command(cli_command(args, ""), "");
+        assert_eq!(code, Some(0), "{args:?}");
+        assert_eq!(stdout, USAGE, "{args:?}");
+        assert!(stderr.is_empty(), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
+fn cli_version_flags_print_the_version() {
+    let version = format!("detally {}\n", env!("CARGO_PKG_VERSION"));
+    for args in [&["--version"][..], &["-V"][..]] {
+        let (stdout, stderr, code) = run_command(cli_command(args, ""), "");
+        assert_eq!(code, Some(0), "{args:?}");
+        assert_eq!(stdout, version, "{args:?}");
+        assert!(stderr.is_empty(), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
+fn cli_without_database_url_prints_a_hint() {
+    let (stdout, stderr, code) = run_command(cli_command(&["cli"], ""), "");
+    assert_eq!(code, Some(1));
+    assert!(stdout.is_empty(), "{stdout}");
+    assert_eq!(
+        stderr,
+        "Error: DATABASE_URL is not set. Copy .env.sample to .env and point DATABASE_URL \
+         to a database outside the repository.\n"
+    );
+}
+
+#[test]
+fn cli_with_an_unusable_database_exits_with_an_error() {
+    let dir = temp_folder();
+    let url = format!("sqlite:{}/missing/detally.db", dir.display());
+    let (stdout, stderr, code) = run_command(cli_command(&["cli"], &url), "");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(code, Some(1));
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.starts_with("Error: database error: "), "{stderr}");
+}
+
+#[test]
+fn cli_exits_with_an_error_when_the_session_fails() {
+    let (db_url, db_path) = temp_db_url();
+    let (stdout, stderr, code) = run_command_bytes(cli_command(&["cli"], &db_url), b"\xff\n");
+    cleanup_db(&db_path);
+    assert!(stdout.starts_with("Detally CLI\n"), "{stdout}");
+    assert_eq!(code, Some(1));
+    assert!(stderr.starts_with("Error: internal error: read failed: "), "{stderr}");
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn cli_debug_user_option() {
     let (stdout, _stderr, code) = run_cli(&["cli"], "3\nstats\nexit\n");
     assert_eq!(code, Some(0));
     assert!(stdout.contains("Logged in as debug@example.com"));
-    assert!(stdout.contains("No expenses found for the selected period."));
+    assert!(stdout.contains("No expenses for all dates."));
 }
 
 #[tokio::test]
@@ -532,7 +599,9 @@ async fn cli_stats_usd_default_with_excluded_caption() {
     let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
     assert_eq!(code, Some(0));
     assert!(stdout.contains("Converted 40 expenses to USD"));
-    assert!(stdout.contains("(1 expense excluded, no USD amount)"));
+    assert!(stdout.contains(
+        "Expenses for all dates\n(1 expense excluded, no USD amount)\n\nTotal income"
+    ));
     assert!(!stdout.contains("All amounts in USD"));
     assert!(stdout.contains("280.90 USD"));
     assert!(stdout.contains("199.47 USD"));
@@ -577,8 +646,8 @@ async fn cli_stats_timeline_defaults_to_month() {
     assert_eq!(code, Some(0));
     assert!(stdout.contains("(1 expense excluded, no USD amount)"));
     assert!(!stdout.contains("All amounts in USD"));
-    assert!(stdout.contains(&timeline_row("2026-04", dec!(180.65), dec!(135.70))));
-    assert!(stdout.contains(&timeline_row("2026-05", dec!(100.25), dec!(63.77))));
+    assert!(stdout.contains(&timeline_row("2026-04", dec!(180.65), dec!(135.70), 20)));
+    assert!(stdout.contains(&timeline_row("2026-05", dec!(100.25), dec!(63.77), 9)));
     assert!(!stdout.contains("2026-04-22"));
     assert!(!stdout.contains(" - 2026"));
     cleanup_db(&db_path);
@@ -596,7 +665,7 @@ async fn cli_stats_timeline_year_grouping() {
     assert_eq!(code, Some(0));
     assert!(stdout.contains("(1 expense excluded, no USD amount)"));
     assert!(!stdout.contains("All amounts in USD"));
-    assert!(stdout.contains(&timeline_row("2026", dec!(280.90), dec!(199.47))));
+    assert!(stdout.contains(&timeline_row("2026", dec!(280.90), dec!(199.47), 20)));
     assert!(!stdout.contains("2026-04"));
     assert!(!stdout.contains(" - 2026"));
     cleanup_db(&db_path);
@@ -755,7 +824,7 @@ Items matching \"МОЛОКО\" for all dates
     assert!(replies[5].starts_with("Receipts 2026-09-15\n\n2026-09-15  1 receipt  13.76 BYN\n"), "{stdout}");
     assert!(replies[5].ends_with("1 receipt, 6 items, 13.76 BYN (1 pending, 13.76 BYN)"), "{stdout}");
     assert!(!replies[5].contains("17.37"), "{stdout}");
-    assert_eq!(replies[6], "No receipts found for the selected period.");
+    assert_eq!(replies[6], "No receipts from 2026-10-01.");
     assert!(replies[7].starts_with("Top products matching \"МОЛОКО\" for all dates\n\n"), "{stdout}");
     assert!(replies[7].ends_with("3 products, 7.38 BYN"), "{stdout}");
     assert!(replies[8].find("2026-08-28") < replies[8].find("2026-09-15"), "{stdout}");
@@ -768,15 +837,16 @@ fn cli_items_errors_keep_the_session() {
     let (stdout, _stderr, code) = run_cli(&["cli"], script);
     assert_eq!(code, Some(0));
     let replies = command_replies(&stdout);
-    assert_eq!(replies[0], "Error: bad request: 'last' requires a period: day, week, month or year", "{stdout}");
-    assert_eq!(replies[1], "Error: bad request: unknown items option 'native'");
-    assert_eq!(replies[2], "Error: bad request: 'top' requires a positive number");
-    assert_eq!(replies[3], "Error: bad request: 'find' requires text");
-    assert_eq!(replies[4], "Error: bad request: a period cannot be combined with 'from' or 'to'");
-    assert_eq!(replies[5], "No receipts found for the selected period.");
-    assert!(replies[6].contains("\n  items"), "{stdout}");
-    assert!(replies[6].contains("'stats' and 'items': day, week, month, year, optionally 'last'."), "{stdout}");
-    assert!(replies[6].contains("Item amounts are always BYN."), "{stdout}");
+    assert_eq!(replies[0], "Error: 'last' requires a period: day, week, month or year", "{stdout}");
+    assert_eq!(replies[1], "Error: unknown items option 'native'");
+    assert_eq!(replies[2], "Error: 'top' requires a positive number");
+    assert_eq!(replies[3], "Error: 'find' requires text");
+    assert_eq!(replies[4], "Error: a period cannot be combined with 'from' or 'to'");
+    assert_eq!(replies[5], "No receipts for all dates.");
+    assert!(replies[6].contains("\n  items [PERIOD]"), "{stdout}");
+    assert!(replies[6].contains("\nPERIOD   day, week, month, year, with 'last' in front"), "{stdout}");
+    assert!(replies[6].contains("\nnative   stats shows USD by default"), "{stdout}");
+    assert!(replies[6].contains("\n\nExamples:\n"), "{stdout}");
     assert_eq!(replies[7], "Bye!");
 }
 
@@ -791,6 +861,7 @@ async fn cli_stats_bare_date() {
     let (stdout, _stderr, code) = run_cli_with_db(&["cli"], &script, &db_url);
     assert_eq!(code, Some(0));
     let replies = command_replies(&stdout);
+    assert!(replies[1].starts_with("Expenses 2026-04-22\n\n"), "{stdout}");
     assert!(replies[1].contains("100.00 BYN"), "{stdout}");
     assert!(replies[1].contains("50.57 BYN"), "{stdout}");
     assert!(replies[1].contains("49.43 BYN"), "{stdout}");

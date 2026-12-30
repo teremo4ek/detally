@@ -7,11 +7,19 @@ use detally::common::state::AppState;
 use detally::web::routes;
 use tracing_subscriber::EnvFilter;
 
+const USAGE: &str = "Usage: detally [cli]
+
+  (no argument)  start the web server
+  cli            start the interactive CLI
+";
+
 #[tokio::main]
 async fn main() {
     match std::env::args().nth(1).as_deref() {
         None => run_server().await,
         Some("cli") => cli::run().await,
+        Some("--help" | "-h" | "help") => print!("{USAGE}"),
+        Some("--version" | "-V") => println!("detally {}", env!("CARGO_PKG_VERSION")),
         Some(_) => {
             eprintln!("Unknown argument. Usage: detally [cli]");
             std::process::exit(2);

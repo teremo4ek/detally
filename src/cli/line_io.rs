@@ -62,6 +62,8 @@ const COMMANDS: &[&str] = &[
     "exit",
     "quit",
 ];
+const STATS_VIEWS: &[&str] = &["summary", "category", "account", "timeline"];
+const UNITS: &[&str] = &["day", "week", "month", "year"];
 const STATS_WORDS: &[&str] = &[
     "summary",
     "category",
@@ -82,13 +84,19 @@ const ITEMS_WORDS: &[&str] = &[
 
 pub(crate) fn complete_line(line: &str, pos: usize, files: &FilenameCompleter) -> (usize, Vec<Pair>) {
     let before = &line[..pos];
-    let word_start = before.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+    let word_start = before
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| ch.is_whitespace())
+        .map_or(0, |(i, ch)| i + ch.len_utf8());
     let word = &before[word_start..];
-    let verb = before[..word_start].split_whitespace().next();
-    let candidates: &[&str] = match verb {
-        None => COMMANDS,
-        Some("stats") => STATS_WORDS,
-        Some("items") => ITEMS_WORDS,
+    let mut words = before[..word_start].split_whitespace();
+    let verb = words.next();
+    let typed: Vec<&str> = words.collect();
+    let candidates: Vec<&str> = match verb {
+        None => COMMANDS.to_vec(),
+        Some("stats") => stats_words(&typed),
+        Some("items") => items_words(&typed),
         Some("upload") => {
             return files.complete_path(line, pos).unwrap_or_default();
         }
@@ -103,6 +111,81 @@ pub(crate) fn complete_line(line: &str, pos: usize, files: &FilenameCompleter) -
         })
         .collect();
     (word_start, pairs)
+}
+
+fn stats_words(typed: &[&str]) -> Vec<&'static str> {
+    if asks_a_unit(typed) || typed.last() == Some(&"timeline") {
+        return UNITS.to_vec();
+    }
+    if asks_a_date(typed) {
+        return Vec::new();
+    }
+    let period = has_period(typed);
+    let dates = has_dates(typed);
+    let view = typed.iter().any(|word| STATS_VIEWS.contains(word));
+    STATS_WORDS
+        .iter()
+        .copied()
+        .filter(|word| match *word {
+            "summary" | "category" | "account" | "timeline" => !view,
+            "native" => !typed.contains(word),
+            "day" | "week" | "month" | "year" => !period && !dates,
+            "last" => !period && !dates && !typed.contains(word),
+            "from" | "to" => !period && !typed.contains(word),
+            _ => true,
+        })
+        .collect()
+}
+
+fn items_words(typed: &[&str]) -> Vec<&'static str> {
+    if asks_a_unit(typed) {
+        return UNITS.to_vec();
+    }
+    if typed.contains(&"find")
+        || asks_a_date(typed)
+        || typed.last() == Some(&"top")
+    {
+        return Vec::new();
+    }
+    let period = has_period(typed);
+    let dates = has_dates(typed);
+    ITEMS_WORDS
+        .iter()
+        .copied()
+        .filter(|word| match *word {
+            "day" | "week" | "month" | "year" => !period && !dates,
+            "last" => !period && !dates && !typed.contains(word),
+            "top" => !typed.contains(word),
+            "from" | "to" => !period && !typed.contains(word),
+            _ => true,
+        })
+        .collect()
+}
+
+fn asks_a_unit(typed: &[&str]) -> bool {
+    typed.last() == Some(&"last")
+}
+
+fn asks_a_date(typed: &[&str]) -> bool {
+    matches!(typed.last(), Some(&"from" | &"to"))
+}
+
+fn has_period(typed: &[&str]) -> bool {
+    let (mut grouping_next, mut value_next) = (false, false);
+    for word in typed {
+        let unit = UNITS.contains(word) && !grouping_next;
+        let date = word.starts_with(|c: char| c.is_ascii_digit()) && !value_next;
+        if unit || date {
+            return true;
+        }
+        grouping_next = *word == "timeline";
+        value_next = matches!(*word, "from" | "to" | "top");
+    }
+    false
+}
+
+fn has_dates(typed: &[&str]) -> bool {
+    typed.iter().any(|word| matches!(*word, "from" | "to"))
 }
 
 pub(crate) fn hint_line(line: &str, pos: usize) -> Option<String> {
@@ -262,6 +345,14 @@ mod tests {
     }
 
     #[test]
+    fn test_complete_after_a_multibyte_space() {
+        let files = FilenameCompleter::new();
+        let (start, pairs) = complete_line("stats\u{00a0}sum", "stats\u{00a0}sum".len(), &files);
+        assert_eq!(start, "stats\u{00a0}".len());
+        assert_eq!(pairs_text(&pairs), vec!["summary"]);
+    }
+
+    #[test]
     fn test_complete_stats_last() {
         let files = FilenameCompleter::new();
         let (start, pairs) = complete_line("stats la", 8, &files);
@@ -314,6 +405,119 @@ mod tests {
         let files = FilenameCompleter::new();
         let (_, pairs) = complete_line("help ", 5, &files);
         assert!(pairs.is_empty());
+    }
+
+    fn complete_end(line: &str) -> Vec<String> {
+        let files = FilenameCompleter::new();
+        let (_, pairs) = complete_line(line, line.len(), &files);
+        pairs_text(&pairs)
+    }
+
+    #[test]
+    fn test_complete_stats_after_timeline_offers_the_units() {
+        assert_eq!(
+            complete_end("stats timeline "),
+            ["day", "week", "month", "year"]
+        );
+        assert_eq!(complete_end("stats timeline we"), ["week"]);
+    }
+
+    #[test]
+    fn test_complete_stats_does_not_offer_a_typed_view_or_native() {
+        assert_eq!(
+            complete_end("stats summary "),
+            ["day", "week", "month", "year", "last", "native", "from", "to"]
+        );
+        assert_eq!(
+            complete_end("stats native "),
+            [
+                "summary", "category", "account", "timeline", "day", "week", "month", "year",
+                "last", "from", "to"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_complete_stats_after_last_offers_the_units() {
+        assert_eq!(
+            complete_end("stats last "),
+            ["day", "week", "month", "year"]
+        );
+        assert_eq!(
+            complete_end("stats last month "),
+            ["summary", "category", "account", "timeline", "native"]
+        );
+    }
+
+    #[test]
+    fn test_complete_stats_offers_nothing_after_from_or_to() {
+        for line in ["stats from ", "stats to ", "stats summary from "] {
+            assert!(complete_end(line).is_empty(), "{line}");
+        }
+    }
+
+    #[test]
+    fn test_complete_stats_after_a_date_offers_no_period() {
+        assert_eq!(
+            complete_end("stats from 2026-04-01 "),
+            ["summary", "category", "account", "timeline", "native", "to"]
+        );
+        assert_eq!(
+            complete_end("stats to 2026-04-30 native "),
+            ["summary", "category", "account", "timeline", "from"]
+        );
+        assert_eq!(
+            complete_end("stats 2026-04-22 "),
+            ["summary", "category", "account", "timeline", "native"]
+        );
+    }
+
+    #[test]
+    fn test_complete_stats_grouping_is_not_a_period() {
+        assert_eq!(
+            complete_end("stats timeline week "),
+            [
+                "day", "week", "month", "year", "last", "native", "from", "to"
+            ]
+        );
+        assert_eq!(
+            complete_end("stats timeline month last "),
+            ["day", "week", "month", "year"]
+        );
+        assert_eq!(complete_end("stats timeline day year "), ["native"]);
+        assert_eq!(complete_end("stats timeline 2026-04-22 "), ["native"]);
+    }
+
+    #[test]
+    fn test_complete_items_does_not_offer_a_typed_top_or_a_period() {
+        assert_eq!(
+            complete_end("items last "),
+            ["day", "week", "month", "year"]
+        );
+        assert_eq!(complete_end("items last week "), ["top", "find"]);
+        assert_eq!(complete_end("items 2026-08-28 "), ["top", "find"]);
+        assert_eq!(
+            complete_end("items from 2026-01-01 "),
+            ["top", "find", "to"]
+        );
+        assert_eq!(
+            complete_end("items top 5 "),
+            ["day", "week", "month", "year", "last", "find", "from", "to"]
+        );
+    }
+
+    #[test]
+    fn test_complete_items_offers_nothing_after_a_value_word_or_find() {
+        for line in [
+            "items top ",
+            "items find ",
+            "items find молоко ",
+            "items from ",
+            "items to ",
+            "items week top ",
+        ] {
+            assert!(complete_end(line).is_empty(), "{line}");
+        }
     }
 
     #[test]

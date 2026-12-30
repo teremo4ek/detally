@@ -67,7 +67,7 @@ pub fn parse_command(line: &str, today: NaiveDate) -> AppResult<Command> {
     match verb {
         "upload" => {
             if rest.is_empty() {
-                return Err(AppError::BadRequest("usage: upload <path|url>".into()));
+                return Err(AppError::BadRequest("usage: upload <path|url|folder>".into()));
             }
             Ok(Command::Upload {
                 path: rest.to_string(),
@@ -454,9 +454,7 @@ pub async fn execute(
                     let summary = import_folder(state, user_id, &local, path, progress).await?;
                     return Ok(Outcome::Output(summary));
                 }
-                let data = std::fs::read(&local)
-                    .map_err(|e| AppError::BadRequest(format!("cannot read '{path}': {e}")))?;
-                expense_service::import_bytes(state, user_id, &data).await?
+                import_file(state, user_id, &local, Path::new(path)).await?
             };
             let output = match outcome {
                 UploadOutcome::Receipt(receipt) => {
@@ -526,9 +524,10 @@ pub async fn execute(
             let expenses =
                 expense_service::get_user_expenses(state, user_id, *from, *to, None).await?;
             if expenses.is_empty() {
-                return Ok(Outcome::Output(
-                    "No expenses found for the selected period.".into(),
-                ));
+                return Ok(Outcome::Output(format!(
+                    "No expenses {}.",
+                    views::range_label(*from, *to)
+                )));
             }
             let currencies: std::collections::BTreeSet<&str> =
                 expenses.iter().map(|e| e.currency.as_str()).collect();
@@ -564,11 +563,11 @@ pub async fn execute(
                     currency,
                 ),
             };
-            let output = match views::stats_caption(&expenses, kind, mixed_native) {
-                Some(caption) => format!("{caption}\n\n{rendered}"),
-                None => rendered,
-            };
-            Ok(Outcome::Output(output))
+            let mut header = format!("Expenses {}", views::range_label(*from, *to));
+            if let Some(caption) = views::stats_caption(&expenses, kind, mixed_native) {
+                header.push_str(&format!("\n{caption}"));
+            }
+            Ok(Outcome::Output(format!("{header}\n\n{rendered}")))
         }
         Command::Items {
             top,
@@ -578,9 +577,10 @@ pub async fn execute(
         } => {
             let receipts = receipt_service::list_receipts(state, user_id, *from, *to).await?;
             if receipts.is_empty() {
-                return Ok(Outcome::Output(
-                    "No receipts found for the selected period.".into(),
-                ));
+                return Ok(Outcome::Output(format!(
+                    "No receipts {}.",
+                    views::range_label(*from, *to)
+                )));
             }
             let needle = find.as_deref();
             if let Some(limit) = top {
@@ -711,8 +711,9 @@ date,account,category,amount,currency,converted amount,currency,description
 
     #[test]
     fn test_parse_upload_without_path() {
-        assert!(parse("upload").is_err());
-        assert!(parse("upload   ").is_err());
+        let usage = "bad request: usage: upload <path|url|folder>";
+        assert_eq!(parse("upload").unwrap_err().to_string(), usage);
+        assert_eq!(parse("upload   ").unwrap_err().to_string(), usage);
     }
 
     #[test]
@@ -1156,7 +1157,7 @@ date,account,category,amount,currency,converted amount,currency,description
                 line("check4.html", "receipt 2026-08-28, 17.37 BYN, 3 items, pending"),
                 line(
                     "notes.txt",
-                    "not imported: bad request: expected at least 8 columns, got 1"
+                    "not imported: expected at least 8 columns, got 1"
                 ),
                 line("monefy.csv", "41 expenses imported"),
                 String::new(),
@@ -1253,7 +1254,7 @@ date,account,category,amount,currency,converted amount,currency,description
                 ),
                 line(
                     "notes.txt",
-                    "not imported: bad request: expected at least 8 columns, got 1"
+                    "not imported: expected at least 8 columns, got 1"
                 ),
                 line("monefy.csv", "0 expenses imported, 41 duplicates"),
                 String::new(),
@@ -1312,7 +1313,7 @@ date,account,category,amount,currency,converted amount,currency,description
             lines,
             [
                 format!("Importing 2 files from {dir}"),
-                line("big.bin", "not imported: bad request: file is larger than 64 MiB"),
+                line("big.bin", "not imported: file is larger than 64 MiB"),
                 line("check3.html", "receipt 2026-09-15, 13.76 BYN, 6 items, pending"),
                 String::new(),
             ]
@@ -1382,7 +1383,7 @@ date,account,category,amount,currency,converted amount,currency,description
                 "Importing 2 files from ~/secret".to_string(),
                 line(
                     "a_secret.txt",
-                    "not imported: bad request: cannot read '~/secret/a_secret.txt': Permission denied (os error 13)"
+                    "not imported: cannot read '~/secret/a_secret.txt': Permission denied (os error 13)"
                 ),
                 line("b_check3.html", "receipt 2026-09-15, 13.76 BYN, 6 items, pending"),
                 String::new(),
@@ -1409,7 +1410,7 @@ date,account,category,amount,currency,converted amount,currency,description
                 format!("Importing 3 files from {dir}"),
                 line(
                     "a_notes.txt",
-                    "not imported: bad request: expected at least 8 columns, got 1"
+                    "not imported: expected at least 8 columns, got 1"
                 ),
                 "Stopped at 'b_check3.html' (file 2 of 3).".to_string(),
             ]
@@ -1621,14 +1622,40 @@ date,account,category,amount,currency,converted amount,currency,description
     }
 
     #[tokio::test]
+    async fn test_execute_upload_lists_an_oversized_file() {
+        let (state, user_id) = registered_state().await;
+        let folder = TempFolder::new();
+        std::fs::File::create(folder.0.join("big.bin"))
+            .unwrap()
+            .set_len(MAX_FILE_BYTES + 1)
+            .unwrap();
+        let cmd = parse(&format!("upload {}", folder.0.join("big.bin").display())).unwrap();
+        let err = execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap_err();
+        assert_eq!(err.to_string(), "bad request: file is larger than 64 MiB");
+    }
+
+    #[tokio::test]
     async fn test_execute_stats_empty() {
         let (state, user_id) = registered_state().await;
         let cmd = parse("stats").unwrap();
         match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
-                assert_eq!(text, "No expenses found for the selected period.")
+                assert_eq!(text, "No expenses for all dates.")
             }
             Outcome::Exit => panic!("expected output"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_execute_stats_empty_names_the_period() {
+        let (state, user_id) = registered_state().await;
+        for (line, expected) in [
+            ("stats last month", "No expenses 2026-08-01 - 2026-08-31."),
+            ("stats 2026-09-15", "No expenses 2026-09-15."),
+            ("stats from 2026-09-01", "No expenses from 2026-09-01."),
+            ("stats summary to 2026-04-30", "No expenses until 2026-04-30."),
+        ] {
+            assert_eq!(run(&state, user_id, line).await, expected, "{line}");
         }
     }
 
@@ -1678,7 +1705,7 @@ date,account,category,amount,currency,converted amount,currency,description
         let cmd = parse("stats").unwrap();
         match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
-                assert!(text.starts_with("Total income"));
+                assert!(text.starts_with("Expenses for all dates\n\nTotal income"));
                 assert!(text.contains("40.00 USD"));
                 assert!(text.contains("32.00 USD"));
                 assert!(text.contains("8.00 USD"));
@@ -1716,7 +1743,9 @@ date,account,category,amount,currency,converted amount,currency,description
         let cmd = parse("stats").unwrap();
         match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
-                assert!(text.starts_with("(1 expense excluded, no USD amount)\n\n"));
+                assert!(text.starts_with(
+                    "Expenses for all dates\n(1 expense excluded, no USD amount)\n\n"
+                ));
                 assert!(text.contains("20.00 USD"));
                 assert!(!text.contains("25.00"));
             }
@@ -1733,7 +1762,7 @@ date,account,category,amount,currency,converted amount,currency,description
         match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.starts_with(
-                    "(3 expenses excluded, no USD amount)\n\n"
+                    "Expenses for all dates\n(3 expenses excluded, no USD amount)\n\n"
                 ));
                 assert!(text.contains("0.00 USD"));
                 assert!(text.contains("Category"));
@@ -1753,7 +1782,7 @@ date,account,category,amount,currency,converted amount,currency,description
         match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
                 assert!(text.starts_with(
-                    "Mixed currencies (BYN, EUR): showing USD conversion (1 expense excluded, no USD amount)\n\n"
+                    "Expenses for all dates\nMixed currencies (BYN, EUR): showing USD conversion (1 expense excluded, no USD amount)\n\n"
                 ));
                 assert!(text.contains("20.00 USD"));
                 assert!(!text.contains("not comparable"));
@@ -1771,7 +1800,7 @@ date,account,category,amount,currency,converted amount,currency,description
         let cmd = parse("stats timeline").unwrap();
         match execute(&state, user_id, &cmd, &mut |_| Ok(())).await.unwrap() {
             Outcome::Output(text) => {
-                assert!(text.starts_with("Period"));
+                assert!(text.starts_with("Expenses for all dates\n\nPeriod"));
                 assert!(text.contains("2026-04"));
                 assert!(text.contains("2026-05"));
                 assert!(!text.contains("2026-04-22"));
@@ -1814,7 +1843,7 @@ date,account,category,amount,currency,converted amount,currency,description
     async fn test_execute_items_empty() {
         let (state, user_id) = registered_state().await;
         for line in ["items", "items top 3", "items find молоко"] {
-            assert_eq!(run(&state, user_id, line).await, "No receipts found for the selected period.");
+            assert_eq!(run(&state, user_id, line).await, "No receipts for all dates.");
         }
     }
 
@@ -1880,7 +1909,7 @@ date,account,category,amount,currency,converted amount,currency,description
         let text = run(&state, user_id, "items last month").await;
         assert!(text.starts_with("Receipts 2026-08-01 - 2026-08-31"), "{text}");
         assert!(text.ends_with("1 receipt, 3 items, 17.37 BYN (1 pending, 17.37 BYN)"), "{text}");
-        assert_eq!(run(&state, user_id, "items last day").await, "No receipts found for the selected period.");
+        assert_eq!(run(&state, user_id, "items last day").await, "No receipts 2026-09-14.");
     }
 
     #[tokio::test]
@@ -1922,8 +1951,34 @@ date,account,category,amount,currency,converted amount,currency,description
         assert!(text.contains("30.00 BYN"), "{text}");
         assert!(!text.contains("10.00 BYN"), "{text}");
         let text = run(&state, user_id, "stats native last week").await;
+        assert!(text.starts_with("Expenses 2026-09-07 - 2026-09-13\n\n"), "{text}");
         assert!(text.contains("10.00 BYN"), "{text}");
         assert!(!text.contains("30.00 BYN"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn test_execute_stats_header_names_the_period() {
+        let (state, user_id) = registered_state().await;
+        expense_service::import_csv(&state, user_id, OVERVIEW_CSV)
+            .await
+            .unwrap();
+
+        for (line, header) in [
+            ("stats native year", "Expenses 2026-01-01 - 2026-12-31\n\n"),
+            ("stats native 2026-04-22", "Expenses 2026-04-22\n\n"),
+            ("stats native from 2026-05-01", "Expenses from 2026-05-01\n\n"),
+            (
+                "stats account native to 2026-04-30",
+                "Expenses until 2026-04-30\n\n",
+            ),
+            (
+                "stats timeline day native year",
+                "Expenses 2026-01-01 - 2026-12-31\n\n",
+            ),
+        ] {
+            let text = run(&state, user_id, line).await;
+            assert!(text.starts_with(header), "{line}: {text}");
+        }
     }
 
     #[tokio::test]
