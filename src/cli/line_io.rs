@@ -84,7 +84,11 @@ const ITEMS_WORDS: &[&str] = &[
 
 pub(crate) fn complete_line(line: &str, pos: usize, files: &FilenameCompleter) -> (usize, Vec<Pair>) {
     let before = &line[..pos];
-    let word_start = before.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+    let word_start = before
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| ch.is_whitespace())
+        .map_or(0, |(i, ch)| i + ch.len_utf8());
     let word = &before[word_start..];
     let mut words = before[..word_start].split_whitespace();
     let verb = words.next();
@@ -338,6 +342,14 @@ mod tests {
         assert_eq!(pairs_text(&pairs), vec!["find"]);
         let (_, pairs) = complete_line("items da", 8, &files);
         assert_eq!(pairs_text(&pairs), vec!["day"]);
+    }
+
+    #[test]
+    fn test_complete_after_a_multibyte_space() {
+        let files = FilenameCompleter::new();
+        let (start, pairs) = complete_line("stats\u{00a0}sum", "stats\u{00a0}sum".len(), &files);
+        assert_eq!(start, "stats\u{00a0}".len());
+        assert_eq!(pairs_text(&pairs), vec!["summary"]);
     }
 
     #[test]
