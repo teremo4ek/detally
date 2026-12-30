@@ -81,6 +81,8 @@ The empty answers name the period too: `No expenses found for the selected perio
 
 - Without `DATABASE_URL` the CLI panics today. New: one line and exit code 1.
   `Error: DATABASE_URL is not set. Copy .env.sample to .env and point DATABASE_URL to a database outside the repository.`
+  An empty value counts as unset.
+- A database that cannot be opened, and a session that fails, end the same way: `Error: …` and exit code 1. Before, they exited with 0.
 
 ### 4. One size limit (`commands.rs`)
 
@@ -94,6 +96,8 @@ Tab after `stats timeline` offers `summary`, which then fails with `duplicate st
 - After `last` and after `timeline`: only `day week month year`.
 - After `from`, `to`, `top` and `find`: nothing, a value comes next.
 - The unit after `timeline` is a grouping, so a period still follows: `stats timeline week month`.
+- A period and `from`/`to` are not offered together. The command refuses that pair.
+- A multi-byte space (`U+00A0`, which a pasted command can carry) no longer makes Tab panic.
 
 ### 6. Bars (`views.rs`) — taste
 
@@ -113,7 +117,7 @@ Period                           Income       Expense
 
 ### 7. Help (`views.rs`) — taste
 
-Today: 13 rows of up to 166 characters, `Euroopt` (the parser is store-neutral), and the periods only in a footnote. New: every line at most 100 characters, the grammar on three lines, and examples. The README table stays the full reference.
+Today: 13 rows of up to 166 characters, `Euroopt` (the parser is store-neutral), and the periods only in a footnote. New: every line at most 100 characters, the grammar on five lines, and examples. The README table stays the full reference.
 
 ```text
 Commands:
@@ -121,18 +125,21 @@ Commands:
   stats [VIEW] [PERIOD]      overview: totals and spending by category
   items [PERIOD]             receipt items by day and receipt (BYN)
   items top [N]              top products by amount spent (default 10)
-  items find <text>          receipt lines whose name contains the text
+  items find <text>          receipt lines whose name contains the text (the rest of the line)
   receipts                   pending receipts, waiting for a matching expense
   unconverted                expenses still missing a USD amount
   help                       show this help
   exit                       quit
 
-VIEW     summary, category, account, timeline [day|week|month|year]; add 'native' for original currencies
-PERIOD   day, week, month, year, optionally 'last'; or one date; or 'from <date> to <date>'
-Dates are YYYY-MM-DD. Amounts are in USD, item amounts always BYN.
+VIEW     summary, category, account, timeline [day|week|month|year]
+PERIOD   day, week, month, year, with 'last' in front for the previous one ('last month'),
+         or one date, or 'from <date> to <date>'
+native   stats shows USD by default; 'native' gives the original currencies, USD when mixed.
+Dates are YYYY-MM-DD. A period cannot be combined with 'from' or 'to'.
 
 Examples:
-  stats last month   stats timeline week   items top 5   items find молоко   upload ~/receipts
+  stats last month     stats account native     stats timeline week
+  items top 5          items find молоко        upload ~/receipts
 ```
 
 ## Changes
@@ -160,7 +167,35 @@ To resume, continue at the first unchecked box. Each step is test first, then th
 - [x] 6. Bars (taste).
 - [x] 7. Help (taste), with a test on the whole output.
 - [x] 8. `README.md`: the `stats` and folder samples, one sentence for the size limit. `CLAUDE.md`.
-- [ ] 9. A manual run on a throwaway database, then `cargo clippy` and `cargo test`. Move the plan to `docs/plans/completed/`, push, open the PR.
+- [x] 9. A manual run on a throwaway database, then `cargo clippy` and `cargo test`. Move the plan to `docs/plans/completed/`, push, open the PR.
+
+## After the review
+
+The whole-branch review of 2026-12-30 found nothing critical and two important gaps. Both are fixed, each with a test that was red first:
+
+- A `DATABASE_URL` that is set but cannot be opened, and a session that fails, ended with exit code 0, while a missing `DATABASE_URL` ends with 1. Both now print `Error: …` and exit with 1 (`cli::fail`).
+- The tests of `--help` and `--version` started the binary without `DATABASE_URL`, so a change in `main` could have made it read `.env`. They now set it to an empty string, as the test of the missing variable does.
+
+Fixed as well, because step 5 reworks that function: Tab after a multi-byte space panicked in `complete_line`.
+
+Calls made along the way:
+
+- An empty `DATABASE_URL` counts as unset (step 3). A test for the missing variable sets an empty string, because unset it would read `.env`.
+- A period and `from`/`to` are not offered together (step 5), one rule more than planned.
+- The help has five grammar lines, not three, so that each line stays within 100 characters (step 7). A command verb stays bold in a color terminal.
+- `CLAUDE.md` has one clause more than planned: the empty string in a test for a missing `DATABASE_URL`.
+
+Left as they are, for the owner to decide:
+
+- `detally cli --help` opens the session: only the first argument is read. An unknown first argument is refused.
+- The bar rounds half to even: 7.5 % and 12.5 % both get 2 cells. The share printed next to it is rounded the same way.
+- The hint says `DATABASE_URL is not set` also when the value is empty.
+- Three new tests of the bar do not take the style lock, like 13 older ones. A colored test running at the same moment could make them fail. That has not been seen in a run.
+- `README.md` does not mention `--help` and `--version`.
+- The header says `Expenses` on the views that also show income (`stats account`, `stats summary`), as in the sample above.
+- `items top` and `items find` answer `No items …` without the period. The plan names only `No expenses` and `No receipts`.
+- The commands are case-sensitive (`Stats` is unknown), and completion follows.
+- `stats from timeline` + Tab still offers the units. The command is wrong at that point anyway.
 
 ## After the pass: separate issues
 
@@ -208,11 +243,11 @@ Three answers before the first command, at every launch. The web API needs the p
 - A path as the terminal pastes it. Quotes and backslash escapes stay as they are: not done, the owner's call on 2026-12-29.
 - History across sessions. `rustyline` has `load_history` and `append_history`; where the file lives is the owner's call.
 - The valid words in an option error.
-- The server: `Config::from_env` still panics on a missing `JWT_SECRET`.
+- The server: `Config::from_env` still panics on a missing `JWT_SECRET` or `DATABASE_URL`.
 - A pager, and another default period for `stats`.
 
 ## Verification
 
 - `cargo clippy` is clean and `cargo test` passes offline. The CLI tests start the real binary with `DATABASE_URL` set to a temporary database.
 - A manual run on a throwaway database, never the real one: `DATABASE_URL=sqlite:/tmp/detally_usability.db cargo run -- cli`. Every sample above is checked line by line, with a folder of public fixtures.
-- Tab is checked in a real terminal. The rules are unit-tested, because the editor needs a TTY.
+- Tab is checked in a real terminal. The rules are unit-tested, because the editor needs a TTY. It was driven through a pseudo-terminal, not by hand.
