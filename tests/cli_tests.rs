@@ -376,9 +376,7 @@ const USAGE: &str = "Usage: detally [cli]
 #[test]
 fn cli_help_flags_print_the_usage() {
     for args in [&["--help"][..], &["-h"][..], &["help"][..]] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_detally"));
-        command.args(args);
-        let (stdout, stderr, code) = run_command(command, "");
+        let (stdout, stderr, code) = run_command(cli_command(args, ""), "");
         assert_eq!(code, Some(0), "{args:?}");
         assert_eq!(stdout, USAGE, "{args:?}");
         assert!(stderr.is_empty(), "{args:?}: {stderr}");
@@ -389,9 +387,7 @@ fn cli_help_flags_print_the_usage() {
 fn cli_version_flags_print_the_version() {
     let version = format!("detally {}\n", env!("CARGO_PKG_VERSION"));
     for args in [&["--version"][..], &["-V"][..]] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_detally"));
-        command.args(args);
-        let (stdout, stderr, code) = run_command(command, "");
+        let (stdout, stderr, code) = run_command(cli_command(args, ""), "");
         assert_eq!(code, Some(0), "{args:?}");
         assert_eq!(stdout, version, "{args:?}");
         assert!(stderr.is_empty(), "{args:?}: {stderr}");
