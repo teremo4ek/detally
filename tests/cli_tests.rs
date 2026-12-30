@@ -24,7 +24,11 @@ fn cli_command(args: &[&str], db_url: &str) -> Command {
     command
 }
 
-fn run_command(mut command: Command, script: &str) -> (String, String, Option<i32>) {
+fn run_command(command: Command, script: &str) -> (String, String, Option<i32>) {
+    run_command_bytes(command, script.as_bytes())
+}
+
+fn run_command_bytes(mut command: Command, script: &[u8]) -> (String, String, Option<i32>) {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -33,7 +37,7 @@ fn run_command(mut command: Command, script: &str) -> (String, String, Option<i3
         .unwrap();
 
     let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(script.as_bytes()).unwrap();
+    stdin.write_all(script).unwrap();
     drop(stdin);
 
     let output = child.wait_with_output().unwrap();
@@ -404,6 +408,27 @@ fn cli_without_database_url_prints_a_hint() {
         "Error: DATABASE_URL is not set. Copy .env.sample to .env and point DATABASE_URL \
          to a database outside the repository.\n"
     );
+}
+
+#[test]
+fn cli_with_an_unusable_database_exits_with_an_error() {
+    let dir = temp_folder();
+    let url = format!("sqlite:{}/missing/detally.db", dir.display());
+    let (stdout, stderr, code) = run_command(cli_command(&["cli"], &url), "");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(code, Some(1));
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.starts_with("Error: database error: "), "{stderr}");
+}
+
+#[test]
+fn cli_exits_with_an_error_when_the_session_fails() {
+    let (db_url, db_path) = temp_db_url();
+    let (stdout, stderr, code) = run_command_bytes(cli_command(&["cli"], &db_url), b"\xff\n");
+    cleanup_db(&db_path);
+    assert!(stdout.starts_with("Detally CLI\n"), "{stdout}");
+    assert_eq!(code, Some(1));
+    assert!(stderr.starts_with("Error: internal error: read failed: "), "{stderr}");
 }
 
 #[cfg(debug_assertions)]
